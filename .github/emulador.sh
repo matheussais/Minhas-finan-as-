@@ -59,6 +59,8 @@ adb shell input keyevent 4
 # 4) Outras telas
 open --ei tab 0 --es cat Mercado
 shot 6_categoria_mercado
+open --ei tab 0 --es cat 'Assinaturas\ de\ IA'
+shot 6b_assinaturas_ia
 open --ei tab 1
 shot 7_lancamentos
 open --ei tab 2

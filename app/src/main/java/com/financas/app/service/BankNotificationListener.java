@@ -114,6 +114,10 @@ public class BankNotificationListener extends NotificationListenerService {
         t.type = p.type;
         t.merchant = p.merchant;
         t.category = Categorizer.categorize(p, rules);
+        if (!t.income && !rules.containsValue(t.category)) {
+            String current = db.nameForKey(t.category); // categoria padrão pode ter sido renomeada
+            if (current != null) t.category = current;
+        }
         if (!t.income && !categoryExists(db, t.category)) t.category = Categorizer.OUTROS;
         t.source = source;
         t.raw = (title + " — " + text).trim();

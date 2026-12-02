@@ -158,7 +158,8 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (tab == 0 && drillCategory != null) {
-            drillCategory = null;
+            Db.Category c = db.category(drillCategory);
+            drillCategory = c.isSub() ? c.parent : null;
             render();
         } else if (tab != 0) {
             tab = 0;
@@ -313,7 +314,7 @@ public class MainActivity extends Activity {
             }
             if (Categorizer.INVESTIMENTO.equals(t.category)) continue;
             variable += t.amount;
-            add(byCat, t.category, t.amount);
+            add(byCat, db.topOf(t.category), t.amount);
         }
         for (Db.Fixed f : fixed) fixedTotal += f.amount;
         Invest inv = investSummary();
@@ -821,20 +822,29 @@ public class MainActivity extends Activity {
 
     private void renderCategoryDetail(String name) {
         Db.Category c = db.category(name);
-        TextView back = text("‹  Resumo", 15, PRIMARY, true);
+        boolean isSub = c.isSub();
+        TextView back = text("‹  " + (isSub ? c.parent : "Resumo"), 15, PRIMARY, true);
         back.setPadding(dp(4), dp(14), dp(16), dp(10));
-        back.setOnClickListener(v -> { drillCategory = null; render(); });
+        back.setOnClickListener(v -> { drillCategory = isSub ? c.parent : null; render(); });
         content.addView(back);
 
+        List<Db.Category> subs = isSub ? new ArrayList<>() : db.subcategories(c.name);
         List<Db.Tx> txs = new ArrayList<>();
         long total = 0;
+        Map<String, Long> bySub = new LinkedHashMap<>();
         for (Db.Tx t : db.listTx(monthStart(), monthEnd())) {
-            if (!t.income && name.equalsIgnoreCase(t.category)) { txs.add(t); total += t.amount; }
+            if (t.income || t.category == null) continue;
+            boolean match = isSub ? name.equalsIgnoreCase(t.category) : name.equalsIgnoreCase(db.topOf(t.category));
+            if (!match) continue;
+            txs.add(t);
+            total += t.amount;
+            if (!isSub) add(bySub, t.category.equalsIgnoreCase(c.name) ? c.name : t.category, t.amount);
         }
         List<Db.Fixed> fixed = new ArrayList<>();
         long fixedTotal = 0;
         for (Db.Fixed f : db.listFixed()) {
-            if (name.equalsIgnoreCase(f.category)) { fixed.add(f); fixedTotal += f.amount; }
+            boolean match = isSub ? name.equalsIgnoreCase(f.category) : name.equalsIgnoreCase(db.topOf(f.category));
+            if (match) { fixed.add(f); fixedTotal += f.amount; }
         }
 
         LinearLayout hero = card();
@@ -847,6 +857,11 @@ public class MainActivity extends Activity {
         nm.setGravity(Gravity.CENTER);
         nm.setPadding(0, dp(10), 0, 0);
         hero.addView(nm);
+        if (isSub) {
+            TextView parent = text("dentro de " + c.parent, 13, MUTED, false);
+            parent.setGravity(Gravity.CENTER);
+            hero.addView(parent);
+        }
         hero.addView(monthNav(TEXT));
         TextView tot = text(TextUtil.money(total), 30, c.color, true);
         tot.setGravity(Gravity.CENTER);
@@ -855,7 +870,32 @@ public class MainActivity extends Activity {
                 + (fixed.isEmpty() ? "" : " · " + TextUtil.money(fixedTotal) + " em fixos"), 13, MUTED, false);
         cnt.setGravity(Gravity.CENTER);
         hero.addView(cnt);
+        TextView edit = text("Renomear ou criar subcategoria", 13, PRIMARY, true);
+        edit.setGravity(Gravity.CENTER);
+        edit.setPadding(0, dp(10), 0, 0);
+        edit.setOnClickListener(v -> categoryOptions(c));
+        hero.addView(edit);
         content.addView(hero);
+
+        if (!subs.isEmpty()) {
+            LinearLayout sc = card();
+            sc.addView(cardTitle("Subcategorias", "Toque para ver os gastos de cada uma"));
+            for (Db.Category sub : subs) {
+                Long v = bySub.get(sub.name);
+                View row = categoryRow(sub, v == null ? 0 : v, total);
+                row.setOnClickListener(x -> { drillCategory = sub.name; scroll.scrollTo(0, 0); render(); });
+                sc.addView(row);
+            }
+            Long direct = bySub.get(c.name);
+            if (direct != null && direct > 0) {
+                Db.Category none = new Db.Category();
+                none.name = "Sem subcategoria";
+                none.emoji = c.emoji;
+                none.color = 0xFF94A3B8;
+                sc.addView(categoryRow(none, direct, total));
+            }
+            content.addView(sc);
+        }
 
         LinearLayout list = card();
         list.addView(cardTitle("Gastos variáveis", null));
@@ -958,7 +998,7 @@ public class MainActivity extends Activity {
             tl.topMargin = dp(3);
             col.addView(tag, tl);
         } else {
-            String sub = c.name + " · " + t.type + " · " + when;
+            String sub = c.fullName() + " · " + t.type + " · " + when;
             if (Categorizer.INVESTIMENTO.equals(t.category) || Categorizer.VENDA.equals(t.category)) {
                 Db.Item it = db.itemForTx(t.id);
                 if (it != null) sub = (t.income ? "Venda · " : "Estoque · ") + it.name + " · " + when;
@@ -1015,7 +1055,7 @@ public class MainActivity extends Activity {
         catField.setOnClickListener(v -> showCategoryPicker("Categoria", null, chosen[0], name -> {
             chosen[0] = name;
             Db.Category c = db.category(name);
-            catField.setText(c.emoji + "  " + c.name + "   ▾");
+            catField.setText(c.emoji + "  " + c.fullName() + "   ▾");
         }, null));
         kind.setOnCheckedChangeListener((g, id) -> catField.setVisibility(id == out.getId() ? View.VISIBLE : View.GONE));
         f.addView(value); f.addView(desc); f.addView(kind); f.addView(label("Categoria")); f.addView(catField);
@@ -1116,49 +1156,88 @@ public class MainActivity extends Activity {
         if (sug != null) { cats.remove(sug); cats.add(0, sug); }
         for (Db.Category c : cats) {
             boolean isSug = c == sug;
+            boolean indent = c.isSub() && !isSug;
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(8), dp(10), dp(8), dp(10));
+            row.setPadding(dp(indent ? 36 : 8), dp(indent ? 6 : 10), dp(8), dp(indent ? 6 : 10));
             row.setBackground(ripple(isSug ? PRIMARY_SOFT : SURFACE, 14));
-            row.addView(emojiBadge(c), badgeParams());
-            row.addView(text(c.name, 16, TEXT, isSug), new LinearLayout.LayoutParams(0, -2, 1));
+            TextView badge = emojiBadge(c);
+            LinearLayout.LayoutParams bp = badgeParams();
+            if (indent) { bp.width = dp(34); bp.height = dp(34); badge.setTextSize(16); }
+            row.addView(badge, bp);
+            row.addView(text(isSug ? c.fullName() : c.name, indent ? 15 : 16, TEXT, isSug), new LinearLayout.LayoutParams(0, -2, 1));
             if (isSug) row.addView(text("Sugestão", 12, PRIMARY, true));
             row.setOnClickListener(v -> { dlg.dismiss(); onPick.picked(c.name); });
             LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
-            rp.bottomMargin = dp(4);
+            rp.bottomMargin = dp(indent ? 2 : 4);
             list.addView(row, rp);
         }
         TextView create = text("＋  Criar nova categoria", 16, PRIMARY, true);
         create.setPadding(dp(14), dp(14), dp(8), dp(14));
         create.setBackground(ripple(SURFACE, 14));
-        create.setOnClickListener(v -> { dlg.dismiss(); createCategoryDialog(onPick, onLater); });
+        create.setOnClickListener(v -> { dlg.dismiss(); createCategoryDialog(null, onPick, onLater); });
         list.addView(create);
         dlg.show();
     }
 
-    private void createCategoryDialog(OnPick onCreated, Runnable onCancel) {
+    /** Criar categoria; parent != null já abre como subcategoria dela. */
+    private void createCategoryDialog(String parent, OnPick onCreated, Runnable onCancel) {
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
-        EditText name = input("Nome (ex.: Pet, Trabalho, Viagem)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        EditText name = input(parent == null ? "Nome (ex.: Assinaturas de IA, Pet)" : "Nome (ex.: Claude, Gemini)",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         f.addView(name);
+        f.addView(label("Dentro de"));
+        final String[] chosenParent = {parent};
+        TextView parentField = text(parentLabel(parent), 16, TEXT, false);
+        parentField.setBackground(round(LINE, 12));
+        parentField.setPadding(dp(14), dp(12), dp(14), dp(12));
+        parentField.setOnClickListener(v -> {
+            List<String> opts = new ArrayList<>();
+            opts.add("Nenhuma (categoria principal)");
+            for (Db.Category c : db.topCategories()) {
+                if (!Categorizer.INVESTIMENTO.equalsIgnoreCase(c.name)) opts.add(c.emoji + "  " + c.name);
+            }
+            new AlertDialog.Builder(this).setTitle("Dentro de qual categoria?")
+                    .setItems(opts.toArray(new String[0]), (d, w) -> {
+                        if (w == 0) chosenParent[0] = null;
+                        else {
+                            String label = opts.get(w);
+                            chosenParent[0] = label.substring(label.indexOf("  ") + 2);
+                        }
+                        parentField.setText(parentLabel(chosenParent[0]));
+                    }).show();
+        });
+        f.addView(parentField);
         f.addView(label("Ícone"));
-        final String[] emoji = {EMOJIS[0]};
+        Db.Category p = parent == null ? null : db.category(parent);
+        final String[] emoji = {p != null ? p.emoji : EMOJIS[0]};
         f.addView(emojiChooser(emoji));
 
-        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Nova categoria").setView(pad(f))
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle(parent == null ? "Nova categoria" : "Nova subcategoria")
+                .setView(pad(f))
                 .setPositiveButton("Criar", null)
                 .setNegativeButton("Cancelar", (d, w) -> { if (onCancel != null) onCancel.run(); })
                 .create();
         dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String n = name.getText().toString().trim();
             if (n.isEmpty()) { name.setError("Digite um nome"); return; }
-            if (n.equalsIgnoreCase(Categorizer.ENTRADAS)) { name.setError("Nome reservado"); return; }
-            Db.Category c = db.addCategory(cap(n));
+            if (n.equalsIgnoreCase(Categorizer.ENTRADAS) || n.equalsIgnoreCase(Categorizer.VENDA)) { name.setError("Nome reservado"); return; }
+            for (Db.Category k : db.categories()) {
+                if (k.name.equalsIgnoreCase(n)) { name.setError("Já existe \"" + k.name + "\""); return; }
+            }
+            Db.Category c = db.addCategory(cap(n), chosenParent[0]);
             db.setCategoryEmoji(c.name, emoji[0]);
             dlg.dismiss();
             onCreated.picked(c.name);
         }));
         dlg.show();
+    }
+
+    private String parentLabel(String parent) {
+        if (parent == null) return "Nenhuma (categoria principal)   ▾";
+        Db.Category p = db.category(parent);
+        return p.emoji + "  " + p.name + "   ▾";
     }
 
     private View emojiChooser(String[] selected) {
@@ -1186,7 +1265,7 @@ public class MainActivity extends Activity {
 
     private TextView categoryField(String name) {
         Db.Category c = db.category(name);
-        TextView t = text(c.emoji + "  " + c.name + "   ▾", 16, TEXT, false);
+        TextView t = text(c.emoji + "  " + c.fullName() + "   ▾", 16, TEXT, false);
         t.setBackground(round(LINE, 12));
         t.setPadding(dp(14), dp(12), dp(14), dp(12));
         return t;
@@ -1233,7 +1312,7 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.addView(text(f.name, 15, TEXT, true));
-        col.addView(text((f.dueDay > 0 ? "Vence dia " + f.dueDay + " · " : "") + c.name, 12, MUTED, false));
+        col.addView(text((f.dueDay > 0 ? "Vence dia " + f.dueDay + " · " : "") + c.fullName(), 12, MUTED, false));
         row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
         row.addView(text(TextUtil.money(f.amount), 15, TEXT, true));
         row.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(f.name)
@@ -1255,7 +1334,7 @@ public class MainActivity extends Activity {
         catField.setOnClickListener(v -> showCategoryPicker("Categoria", null, chosen[0], n -> {
             chosen[0] = n;
             Db.Category c = db.category(n);
-            catField.setText(c.emoji + "  " + c.name + "   ▾");
+            catField.setText(c.emoji + "  " + c.fullName() + "   ▾");
         }, null));
         if (existing != null) {
             name.setText(existing.name);
@@ -1327,20 +1406,29 @@ public class MainActivity extends Activity {
 
         // Categorias
         LinearLayout cats = card();
-        cats.addView(cardTitle("Categorias", "Toque para trocar o ícone ou excluir"));
+        cats.addView(cardTitle("Categorias", "Toque para renomear, criar subcategoria, trocar ícone ou excluir"));
         for (Db.Category c : db.categories()) {
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(4), dp(8), dp(4), dp(8));
+            boolean sub = c.isSub();
+            row.setPadding(dp(sub ? 34 : 4), dp(sub ? 5 : 8), dp(4), dp(sub ? 5 : 8));
             row.setBackground(ripple(SURFACE, 12));
-            row.addView(emojiBadge(c), badgeParams());
-            row.addView(text(c.name, 15, TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
+            TextView badge = emojiBadge(c);
+            LinearLayout.LayoutParams bp = badgeParams();
+            if (sub) { bp.width = dp(34); bp.height = dp(34); badge.setTextSize(16); }
+            row.addView(badge, bp);
+            row.addView(text(c.name, sub ? 14 : 15, TEXT, !sub), new LinearLayout.LayoutParams(0, -2, 1));
+            int n = sub ? 0 : db.subcategories(c.name).size();
+            if (n > 0) row.addView(text(n + (n == 1 ? " sub" : " subs"), 12, MUTED, false));
+            TextView chev = text("›", 20, 0xFFB0BAC6, false);
+            chev.setPadding(dp(10), 0, dp(4), 0);
+            row.addView(chev);
             row.setOnClickListener(v -> categoryOptions(c));
             cats.addView(row);
         }
         TextView add = text("＋  Nova categoria", 15, PRIMARY, true);
         add.setPadding(dp(8), dp(12), dp(8), dp(8));
-        add.setOnClickListener(v -> createCategoryDialog(n -> render(), null));
+        add.setOnClickListener(v -> createCategoryDialog(null, n -> render(), null));
         cats.addView(add);
         content.addView(cats);
 
@@ -1405,18 +1493,50 @@ public class MainActivity extends Activity {
     }
 
     private void categoryOptions(Db.Category c) {
-        boolean canDelete = !Categorizer.OUTROS.equalsIgnoreCase(c.name) && !Categorizer.INVESTIMENTO.equalsIgnoreCase(c.name);
-        String[] opts = canDelete ? new String[]{"Trocar ícone", "Excluir"} : new String[]{"Trocar ícone"};
-        new AlertDialog.Builder(this).setTitle(c.emoji + "  " + c.name).setItems(opts, (d, w) -> {
-            if (w == 0) {
+        boolean special = Categorizer.OUTROS.equalsIgnoreCase(c.name) || Categorizer.INVESTIMENTO.equalsIgnoreCase(c.name);
+        List<String> opts = new ArrayList<>();
+        if (Db.canRename(c)) opts.add("Renomear");
+        if (!c.isSub() && !Categorizer.INVESTIMENTO.equalsIgnoreCase(c.name)) opts.add("Nova subcategoria");
+        opts.add("Trocar ícone");
+        if (!special) opts.add("Excluir");
+        new AlertDialog.Builder(this).setTitle(c.emoji + "  " + c.fullName()).setItems(opts.toArray(new String[0]), (d, w) -> {
+            String o = opts.get(w);
+            if (o.equals("Renomear")) renameCategoryDialog(c);
+            else if (o.equals("Nova subcategoria")) createCategoryDialog(c.name, n -> render(), null);
+            else if (o.equals("Trocar ícone")) {
                 final String[] e = {c.emoji};
                 new AlertDialog.Builder(this).setTitle("Ícone de " + c.name).setView(pad(emojiChooser(e)))
                         .setPositiveButton("Salvar", (d2, w2) -> { db.setCategoryEmoji(c.name, e[0]); render(); })
                         .setNegativeButton("Cancelar", null).show();
             } else {
-                confirm("Excluir \"" + c.name + "\"? Os gastos dela vão para \"Outros\".", () -> { db.deleteCategory(c.name); render(); });
+                int subs = c.isSub() ? 0 : db.subcategories(c.name).size();
+                String msg = c.isSub()
+                        ? "Excluir a subcategoria \"" + c.name + "\"? Os gastos dela voltam para \"" + c.parent + "\"."
+                        : "Excluir \"" + c.name + "\"" + (subs > 0 ? " e suas " + subs + " subcategorias" : "") + "? Os gastos vão para \"Outros\".";
+                confirm(msg, () -> {
+                    if (c.name.equalsIgnoreCase(drillCategory)) drillCategory = c.isSub() ? c.parent : null;
+                    db.deleteCategory(c.name);
+                    render();
+                });
             }
         }).show();
+    }
+
+    private void renameCategoryDialog(Db.Category c) {
+        EditText e = input("Novo nome", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        e.setText(c.name);
+        e.selectAll();
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Renomear \"" + c.name + "\"").setView(pad(e))
+                .setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n = cap(e.getText().toString().trim());
+            String err = db.renameCategory(c.name, n);
+            if (err != null) { e.setError(err); return; }
+            if (c.name.equalsIgnoreCase(drillCategory)) drillCategory = n;
+            dlg.dismiss();
+            render();
+        }));
+        dlg.show();
     }
 
     private void testDialog() {

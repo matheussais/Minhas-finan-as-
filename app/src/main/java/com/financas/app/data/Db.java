@@ -16,7 +16,7 @@ import java.util.Map;
 
 /** Banco de dados local (fica só no celular). */
 public class Db extends SQLiteOpenHelper {
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
     private static Db instance;
 
     public static synchronized Db get(Context c) {
@@ -61,6 +61,7 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE unparsed (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, source TEXT, text TEXT)");
         createCategories(db);
         createItems(db);
+        ensureCategorySchema(db);
     }
 
     @Override
@@ -73,6 +74,26 @@ public class Db extends SQLiteOpenHelper {
             createItems(db);
             addInvestmentCategory(db);
         }
+        ensureCategorySchema(db);
+    }
+
+    /** v4: subcategorias (coluna parent) e chave original das categorias padrão (ckey), para poder renomear. */
+    private static void ensureCategorySchema(SQLiteDatabase db) {
+        boolean hasParent = false, hasKey = false;
+        try (Cursor c = db.rawQuery("PRAGMA table_info(categories)", null)) {
+            while (c.moveToNext()) {
+                String col = c.getString(1);
+                if ("parent".equals(col)) hasParent = true;
+                if ("ckey".equals(col)) hasKey = true;
+            }
+        }
+        if (!hasParent) db.execSQL("ALTER TABLE categories ADD COLUMN parent TEXT");
+        if (!hasKey) db.execSQL("ALTER TABLE categories ADD COLUMN ckey TEXT");
+        for (Object[] d : DEFAULT_CATEGORIES) {
+            db.execSQL("UPDATE categories SET ckey=? WHERE ckey IS NULL AND name=?", new Object[]{d[0], d[0]});
+        }
+        db.execSQL("UPDATE categories SET ckey=? WHERE ckey IS NULL AND name=?",
+                new Object[]{Categorizer.INVESTIMENTO, Categorizer.INVESTIMENTO});
     }
 
     private void createItems(SQLiteDatabase db) {
@@ -107,6 +128,14 @@ public class Db extends SQLiteOpenHelper {
     public static class Category {
         public String name, emoji;
         public int color;
+        /** Categoria principal, se esta for uma subcategoria (null = principal). */
+        public String parent;
+        /** Nome original das categorias padrão (não muda ao renomear). */
+        public String key;
+
+        public boolean isSub() { return parent != null && !parent.isEmpty(); }
+        /** "Assinaturas de IA › Claude" */
+        public String fullName() { return isSub() ? parent + " › " + name : name; }
     }
 
     private List<Category> categoryCache;
@@ -115,13 +144,22 @@ public class Db extends SQLiteOpenHelper {
     public synchronized List<Category> categories() {
         if (categoryCache == null) {
             List<Category> out = new ArrayList<>();
-            try (Cursor c = getReadableDatabase().rawQuery("SELECT name, emoji, color FROM categories ORDER BY sort, name", null)) {
+            List<Category> all = new ArrayList<>();
+            try (Cursor c = getReadableDatabase().rawQuery("SELECT name, emoji, color, parent, ckey FROM categories ORDER BY sort, name COLLATE NOCASE", null)) {
                 while (c.moveToNext()) {
                     Category k = new Category();
                     k.name = c.getString(0); k.emoji = c.getString(1); k.color = c.getInt(2);
-                    out.add(k);
+                    k.parent = c.getString(3); k.key = c.getString(4);
+                    all.add(k);
                 }
             }
+            // Ordem de exibição: cada principal seguida das suas subcategorias.
+            for (Category top : all) {
+                if (top.isSub()) continue;
+                out.add(top);
+                for (Category sub : all) if (sub.isSub() && sub.parent.equalsIgnoreCase(top.name)) out.add(sub);
+            }
+            for (Category sub : all) if (sub.isSub() && !out.contains(sub)) { sub.parent = null; out.add(sub); }
             categoryCache = out;
         }
         return categoryCache;
@@ -147,17 +185,89 @@ public class Db extends SQLiteOpenHelper {
 
     /** Cria uma categoria (ou devolve a existente com o mesmo nome). */
     public synchronized Category addCategory(String name) {
+        return addCategory(name, null);
+    }
+
+    /** Cria uma categoria; com parent, cria uma subcategoria dentro dela (herda a cor). */
+    public synchronized Category addCategory(String name, String parent) {
         String n = name.trim();
         for (Category k : categories()) if (k.name.equalsIgnoreCase(n)) return k;
         int count = categories().size();
+        Category p = parent == null ? null : find(parent);
         ContentValues v = new ContentValues();
         v.put("name", n);
-        v.put("emoji", "🏷️");
-        v.put("color", CUSTOM_COLORS[count % CUSTOM_COLORS.length]);
-        v.put("sort", Categorizer.OUTROS_SORT - 1); // antes de "Outros"
+        v.put("emoji", p != null ? p.emoji : "🏷️");
+        v.put("color", p != null ? p.color : CUSTOM_COLORS[count % CUSTOM_COLORS.length]);
+        v.put("sort", p != null ? 0 : Categorizer.OUTROS_SORT - 1); // principais novas ficam antes de "Outros"
+        if (p != null) v.put("parent", p.name);
         getWritableDatabase().insert("categories", null, v);
         categoryCache = null;
         return category(n);
+    }
+
+    private Category find(String name) {
+        if (name == null) return null;
+        for (Category k : categories()) if (k.name.equalsIgnoreCase(name)) return k;
+        return null;
+    }
+
+    public List<Category> topCategories() {
+        List<Category> out = new ArrayList<>();
+        for (Category k : categories()) if (!k.isSub()) out.add(k);
+        return out;
+    }
+
+    public List<Category> subcategories(String parent) {
+        List<Category> out = new ArrayList<>();
+        for (Category k : categories()) if (k.isSub() && k.parent.equalsIgnoreCase(parent)) out.add(k);
+        return out;
+    }
+
+    /** Categoria principal de um nome (o próprio nome se já for principal). */
+    public String topOf(String name) {
+        Category k = find(name);
+        return k != null && k.isSub() ? k.parent : (k != null ? k.name : name);
+    }
+
+    /** Nome atual de uma categoria padrão (pode ter sido renomeada). */
+    public String nameForKey(String key) {
+        for (Category k : categories()) if (key.equals(k.key)) return k.name;
+        return find(key) != null ? find(key).name : null;
+    }
+
+    /** Pode renomear? "Outros" e "Investimento" têm funções especiais no app. */
+    public static boolean canRename(Category c) {
+        return !Categorizer.OUTROS.equalsIgnoreCase(c.name) && !Categorizer.INVESTIMENTO.equalsIgnoreCase(c.name);
+    }
+
+    /**
+     * Renomeia a categoria e atualiza lançamentos, custos fixos, regras aprendidas e subcategorias.
+     * @return mensagem de erro, ou null se deu certo.
+     */
+    public synchronized String renameCategory(String oldName, String newName) {
+        String n = newName.trim();
+        Category c = find(oldName);
+        if (c == null) return "Categoria não encontrada.";
+        if (!canRename(c)) return "\"" + c.name + "\" não pode ser renomeada.";
+        if (n.isEmpty()) return "Digite um nome.";
+        if (n.equalsIgnoreCase(Categorizer.ENTRADAS) || n.equalsIgnoreCase(Categorizer.VENDA)) return "Nome reservado.";
+        Category other = find(n);
+        if (other != null && other != c) return "Já existe uma categoria \"" + other.name + "\".";
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            String[] args = {n, c.name};
+            db.execSQL("UPDATE categories SET name=? WHERE name=?", args);
+            db.execSQL("UPDATE categories SET parent=? WHERE parent=?", args);
+            db.execSQL("UPDATE tx SET category=? WHERE category=?", args);
+            db.execSQL("UPDATE fixed SET category=? WHERE category=?", args);
+            db.execSQL("UPDATE rules SET category=? WHERE category=?", args);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        categoryCache = null;
+        return null;
     }
 
     public synchronized void setCategoryEmoji(String name, String emoji) {
@@ -170,13 +280,22 @@ public class Db extends SQLiteOpenHelper {
     /** Exclui a categoria; o que estava nela vai para "Outros". */
     public synchronized void deleteCategory(String name) {
         if (Categorizer.OUTROS.equalsIgnoreCase(name) || Categorizer.INVESTIMENTO.equalsIgnoreCase(name)) return;
+        Category c = find(name);
+        if (c == null) return;
         SQLiteDatabase db = getWritableDatabase();
+        // Subcategoria: o que estava nela volta para a principal. Principal: tudo (inclusive subcategorias) vai para Outros.
+        String target = c.isSub() ? c.parent : Categorizer.OUTROS;
+        List<String> names = new ArrayList<>();
+        names.add(c.name);
+        if (!c.isSub()) for (Category s : subcategories(c.name)) names.add(s.name);
         ContentValues v = new ContentValues();
-        v.put("category", Categorizer.OUTROS);
-        db.update("tx", v, "category=?", new String[]{name});
-        db.update("fixed", v, "category=?", new String[]{name});
-        db.delete("rules", "category=?", new String[]{name});
-        db.delete("categories", "name=?", new String[]{name});
+        v.put("category", target);
+        for (String n : names) {
+            db.update("tx", v, "category=?", new String[]{n});
+            db.update("fixed", v, "category=?", new String[]{n});
+            db.delete("rules", "category=?", new String[]{n});
+            db.delete("categories", "name=?", new String[]{n});
+        }
         categoryCache = null;
     }
 
@@ -486,6 +605,7 @@ public class Db extends SQLiteOpenHelper {
         db.delete("items", null, null);
         db.execSQL("DROP TABLE IF EXISTS categories");
         createCategories(db);
+        ensureCategorySchema(db);
         categoryCache = null;
     }
 }

@@ -78,6 +78,17 @@ final class DemoData {
         in.source = "C6 Bank"; in.raw = "";
         db.insertTx(in);
 
+        db.addCategory("Assinaturas de IA");
+        db.setCategoryEmoji("Assinaturas de IA", "🤖");
+        db.addCategory("Claude", "Assinaturas de IA");
+        db.addCategory("Gemini", "Assinaturas de IA");
+        Object[][] ai = {{"Claude.ai Subscription", 11000L, "Claude"}, {"Google Gemini", 9690L, "Gemini"}};
+        for (Object[] r : ai) {
+            Db.Tx t = new Db.Tx();
+            t.ts = nowMs - 2 * 3_600_000L; t.amount = (Long) r[1]; t.type = "Crédito"; t.merchant = (String) r[0];
+            t.category = (String) r[2]; t.source = "C6 Bank"; t.raw = "";
+            db.insertTx(t);
+        }
         db.addCategory("Pet");
         db.setCategoryEmoji("Pet", "🐶");
     }
