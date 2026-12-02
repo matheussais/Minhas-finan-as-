@@ -125,6 +125,10 @@ public class MainActivity extends Activity {
         flp.setMargins(0, 0, dp(18), dp(84));
         root.addView(fab, flp);
         setContentView(root);
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (y > oy + 4) fab.animate().translationY(dp(160)).setDuration(180).start();
+            else if (y < oy - 4) fab.animate().translationY(0).setDuration(180).start();
+        });
 
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -214,12 +218,15 @@ public class MainActivity extends Activity {
             icon.setPadding(dp(16), dp(4), dp(16), dp(4));
             item.addView(icon, ilp);
             TextView label = text(TABS[i], 11, MUTED, false);
+            label.setGravity(Gravity.CENTER);
+            label.setSingleLine(true);
             label.setPadding(0, dp(2), 0, 0);
             item.addView(label);
             item.setOnClickListener(v -> {
                 if (tab == idx && idx == 0) drillCategory = null;
                 tab = idx;
                 scroll.scrollTo(0, 0);
+                fab.setTranslationY(0);
                 render();
             });
             bar.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
@@ -477,12 +484,17 @@ public class MainActivity extends Activity {
         em.setBackground(round(withAlpha(c.color, 0x26), 32));
         hero.addView(em, new LinearLayout.LayoutParams(dp(64), dp(64)));
         TextView nm = text(c.name, 22, TEXT, true);
+        nm.setGravity(Gravity.CENTER);
         nm.setPadding(0, dp(10), 0, 0);
         hero.addView(nm);
         hero.addView(monthNav(TEXT));
-        hero.addView(text(TextUtil.money(total), 30, c.color, true));
-        hero.addView(text(txs.size() + (txs.size() == 1 ? " gasto variável" : " gastos variáveis")
-                + (fixed.isEmpty() ? "" : " · " + TextUtil.money(fixedTotal) + " em fixos"), 13, MUTED, false));
+        TextView tot = text(TextUtil.money(total), 30, c.color, true);
+        tot.setGravity(Gravity.CENTER);
+        hero.addView(tot);
+        TextView cnt = text(txs.size() + (txs.size() == 1 ? " gasto variável" : " gastos variáveis")
+                + (fixed.isEmpty() ? "" : " · " + TextUtil.money(fixedTotal) + " em fixos"), 13, MUTED, false);
+        cnt.setGravity(Gravity.CENTER);
+        hero.addView(cnt);
         content.addView(hero);
 
         LinearLayout list = card();
@@ -1279,6 +1291,7 @@ public class MainActivity extends Activity {
         l.setGravity(Gravity.CENTER_HORIZONTAL);
         l.setPadding(dp(8), dp(20), dp(8), dp(12));
         TextView e = text(emoji, 34, TEXT, false);
+        e.setGravity(Gravity.CENTER);
         l.addView(e);
         TextView t = text(title, 15, TEXT, true);
         t.setGravity(Gravity.CENTER);
