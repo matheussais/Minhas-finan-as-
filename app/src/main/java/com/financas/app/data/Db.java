@@ -16,7 +16,7 @@ import java.util.Map;
 
 /** Banco de dados local (fica só no celular). */
 public class Db extends SQLiteOpenHelper {
-    private static final int VERSION = 4;
+    private static final int VERSION = 5;
     private static Db instance;
 
     public static synchronized Db get(Context c) {
@@ -62,6 +62,12 @@ public class Db extends SQLiteOpenHelper {
         createCategories(db);
         createItems(db);
         ensureCategorySchema(db);
+        createDiscarded(db);
+    }
+
+    /** v5: transações descartadas (para a mesma notificação não entrar de novo). */
+    private static void createDiscarded(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS discarded (amount INTEGER, income INTEGER, mkey TEXT, ts INTEGER)");
     }
 
     @Override
@@ -75,6 +81,7 @@ public class Db extends SQLiteOpenHelper {
             addInvestmentCategory(db);
         }
         ensureCategorySchema(db);
+        createDiscarded(db);
     }
 
     /** v4: subcategorias (coluna parent) e chave original das categorias padrão (ckey), para poder renomear. */
@@ -335,6 +342,10 @@ public class Db extends SQLiteOpenHelper {
                 new String[]{String.valueOf(t.amount), t.income ? "1" : "0", mkey, String.valueOf(t.ts)})) {
             if (c.moveToFirst()) return false;
         }
+        try (Cursor c = db.rawQuery("SELECT 1 FROM discarded WHERE amount=? AND income=? AND mkey=? AND ABS(ts-?) < 600000 LIMIT 1",
+                new String[]{String.valueOf(t.amount), t.income ? "1" : "0", mkey, String.valueOf(t.ts)})) {
+            if (c.moveToFirst()) return false; // você descartou essa mesma transação
+        }
         ContentValues v = new ContentValues();
         v.put("ts", t.ts);
         v.put("amount", t.amount);
@@ -375,6 +386,21 @@ public class Db extends SQLiteOpenHelper {
             while (c.moveToNext()) out.add(readTx(c));
         }
         return out;
+    }
+
+    /** Descarta: apaga e lembra, para a mesma notificação (reenviada pelo banco ou por SMS) não voltar. */
+    public void discardTx(long id) {
+        Tx t = getTx(id);
+        if (t == null) return;
+        ContentValues v = new ContentValues();
+        v.put("amount", t.amount);
+        v.put("income", t.income ? 1 : 0);
+        v.put("mkey", TextUtil.merchantKey(t.merchant));
+        v.put("ts", t.ts);
+        SQLiteDatabase db = getWritableDatabase();
+        db.insert("discarded", null, v);
+        db.execSQL("DELETE FROM discarded WHERE ts < ?", new Object[]{System.currentTimeMillis() - 7L * 86_400_000L});
+        deleteTx(id);
     }
 
     public void deleteTx(long id) {

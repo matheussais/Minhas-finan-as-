@@ -29,6 +29,7 @@ public final class AskCategory {
 
     public static final String EXTRA_PICK_TX = "pick_tx";
     static final String ACTION_CONFIRM = "com.financas.app.CONFIRM_CATEGORY";
+    static final String ACTION_DISCARD = "com.financas.app.DISCARD_TX";
     static final String EXTRA_TX = "tx";
     static final String EXTRA_CATEGORY = "category";
     private static final String CHANNEL = "new_tx";
@@ -76,6 +77,9 @@ public final class AskCategory {
         PendingIntent confirmPi = PendingIntent.getBroadcast(c, id, confirm,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        Intent discard = new Intent(c, CategoryActionReceiver.class).setAction(ACTION_DISCARD).putExtra(EXTRA_TX, t.id);
+        PendingIntent discardPi = PendingIntent.getBroadcast(c, id + 2_000_000, discard,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String fromWho = t.merchant.isEmpty() ? "" : (t.income ? " de " : " em ") + t.merchant;
         String what = TextUtil.money(t.amount) + fromWho;
         if (t.income) {
@@ -93,6 +97,7 @@ public final class AskCategory {
                     .setAutoCancel(true)
                     .addAction(new Notification.Action.Builder(null, "💰 Foi venda", openPi).build())
                     .addAction(new Notification.Action.Builder(null, "Não", noPi).build())
+                    .addAction(new Notification.Action.Builder(null, "🗑 Descartar", discardPi).build())
                     .build();
             post(nm, id, n);
             return;
@@ -108,12 +113,13 @@ public final class AskCategory {
                 .setColor(0xFF0F7A5A)
                 .setContentTitle("Qual categoria?")
                 .setContentText(what + " · sugestão: " + cat.name)
-                .setStyle(new Notification.BigTextStyle().bigText(what + " (" + t.type + ")\nSugestão: " + cat.emoji + " " + cat.name))
+                .setStyle(new Notification.BigTextStyle().bigText(what + " (" + t.type + ")\nSugestão: " + cat.emoji + " " + cat.name
+                        + "\nToque aqui para escolher outra categoria."))
                 .setContentIntent(openPi)
                 .setAutoCancel(true)
                 .addAction(new Notification.Action.Builder(null, "✓ " + cat.name, confirmPi).build())
                 .addAction(new Notification.Action.Builder(null, "💻 Investimento", invPi).build())
-                .addAction(new Notification.Action.Builder(null, "Outra", openPi).build())
+                .addAction(new Notification.Action.Builder(null, "🗑 Descartar", discardPi).build())
                 .build();
         post(nm, id, n);
     }

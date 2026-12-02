@@ -11,8 +11,13 @@ import com.financas.app.data.Db;
 public class CategoryActionReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent intent) {
-        if (!AskCategory.ACTION_CONFIRM.equals(intent.getAction())) return;
         long id = intent.getLongExtra(AskCategory.EXTRA_TX, -1);
+        if (AskCategory.ACTION_DISCARD.equals(intent.getAction())) {
+            Db.get(c).discardTx(id);
+            AskCategory.cancel(c, id);
+            return;
+        }
+        if (!AskCategory.ACTION_CONFIRM.equals(intent.getAction())) return;
         String category = intent.getStringExtra(AskCategory.EXTRA_CATEGORY);
         Db db = Db.get(c);
         Db.Tx t = db.getTx(id);

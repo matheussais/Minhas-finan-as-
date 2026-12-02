@@ -765,6 +765,7 @@ public class MainActivity extends Activity {
             unlistedSaleDialog(t, after);
         });
         list.addView(other);
+        list.addView(discardRow(() -> { dlg.dismiss(); discard(t, after); }));
         dlg.show();
     }
 
@@ -936,6 +937,11 @@ public class MainActivity extends Activity {
         chips.addView(sp, new LinearLayout.LayoutParams(dp(10), 1));
         chips.addView(statChip("Saídas", "- " + TextUtil.money(out), RED), new LinearLayout.LayoutParams(0, -2, 1));
         content.addView(chips, cardParams());
+        if (!txs.isEmpty()) {
+            TextView tip = text("Toque num lançamento para editar · segure para excluir", 12, MUTED, false);
+            tip.setPadding(dp(6), 0, 0, dp(4));
+            content.addView(tip);
+        }
 
         if (txs.isEmpty()) {
             LinearLayout c = card();
@@ -1017,18 +1023,47 @@ public class MainActivity extends Activity {
             if (!t.confirmed) pickCategoryFor(t, null);
             else txOptions(t);
         });
+        row.setOnLongClickListener(v -> { confirmDelete(t); return true; });
         return row;
     }
 
+    private View discardRow(Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(8), dp(12));
+        row.setBackground(ripple(SURFACE, 14));
+        row.addView(text("🗑  Descartar transação", 15, RED, true));
+        TextView n = text("Não entra no app (ex.: transferência entre suas contas)", 12, MUTED, false);
+        n.setPadding(dp(30), dp(2), 0, 0);
+        row.addView(n);
+        row.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private void confirmDelete(Db.Tx t) {
+        new AlertDialog.Builder(this)
+                .setTitle("Excluir lançamento?")
+                .setMessage(t.title() + " · " + TextUtil.money(t.amount) + "\n\nEle sai do Resumo e dos totais.")
+                .setPositiveButton("Excluir", (d, w) -> {
+                    db.discardTx(t.id);
+                    toast("Lançamento excluído");
+                    render();
+                })
+                .setNegativeButton("Cancelar", null).show();
+    }
+
     private void txOptions(Db.Tx t) {
-        String[] opts = {"Mudar categoria", "Mudar descrição", "Ver notificação original", "Excluir"};
+        String[] opts = {"Mudar categoria", "Mudar descrição", "Ver notificação original", "🗑  Excluir"};
         new AlertDialog.Builder(this)
                 .setTitle(t.title() + " · " + TextUtil.money(t.amount))
                 .setItems(opts, (d, which) -> {
                     if (which == 0) pickCategoryFor(t, null);
                     else if (which == 1) renameTx(t);
                     else if (which == 2) info("Notificação original", t.raw == null || t.raw.isEmpty() ? "(lançamento manual)" : t.raw);
-                    else confirm("Excluir este lançamento?", () -> { db.deleteTx(t.id); render(); });
+                    else confirmDelete(t);
                 }).show();
     }
 
@@ -1113,7 +1148,16 @@ public class MainActivity extends Activity {
         }, () -> {
             classifying = false;
             render();
-        });
+        }, () -> discard(t, after));
+    }
+
+    /** Descartar uma transação que não deve entrar no app. */
+    private void discard(Db.Tx t, Runnable after) {
+        db.discardTx(t.id);
+        AskCategory.cancel(this, t.id);
+        toast("Transação descartada");
+        render();
+        if (after != null) after.run();
     }
 
     /** Classifica, um por um, os lançamentos que estão esperando categoria. */
@@ -1129,6 +1173,10 @@ public class MainActivity extends Activity {
     }
 
     private void showCategoryPicker(String title, String subtitle, String suggested, OnPick onPick, Runnable onLater) {
+        showCategoryPicker(title, subtitle, suggested, onPick, onLater, null);
+    }
+
+    private void showCategoryPicker(String title, String subtitle, String suggested, OnPick onPick, Runnable onLater, Runnable onDiscard) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(20), dp(20), dp(8));
@@ -1177,6 +1225,7 @@ public class MainActivity extends Activity {
         create.setBackground(ripple(SURFACE, 14));
         create.setOnClickListener(v -> { dlg.dismiss(); createCategoryDialog(null, onPick, onLater); });
         list.addView(create);
+        if (onDiscard != null) list.addView(discardRow(() -> { dlg.dismiss(); onDiscard.run(); }));
         dlg.show();
     }
 
