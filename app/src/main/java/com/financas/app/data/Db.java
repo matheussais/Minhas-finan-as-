@@ -16,7 +16,7 @@ import java.util.Map;
 
 /** Banco de dados local (fica só no celular). */
 public class Db extends SQLiteOpenHelper {
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static Db instance;
 
     public static synchronized Db get(Context c) {
@@ -60,6 +60,7 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE rules (mkey TEXT PRIMARY KEY, category TEXT NOT NULL)");
         db.execSQL("CREATE TABLE unparsed (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, source TEXT, text TEXT)");
         createCategories(db);
+        createItems(db);
     }
 
     @Override
@@ -68,6 +69,24 @@ public class Db extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE tx ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1");
             createCategories(db);
         }
+        if (oldV < 3) {
+            createItems(db);
+            addInvestmentCategory(db);
+        }
+    }
+
+    private void createItems(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cost INTEGER NOT NULL, " +
+                "buy_ts INTEGER NOT NULL, buy_tx INTEGER, sale_value INTEGER, sale_ts INTEGER, sale_tx INTEGER)");
+    }
+
+    private static void addInvestmentCategory(SQLiteDatabase db) {
+        ContentValues v = new ContentValues();
+        v.put("name", Categorizer.INVESTIMENTO);
+        v.put("emoji", "💻");
+        v.put("color", 0xFF0284C7);
+        v.put("sort", -10); // sempre no topo
+        db.insertWithOnConflict("categories", null, v, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
     private void createCategories(SQLiteDatabase db) {
@@ -80,6 +99,7 @@ public class Db extends SQLiteOpenHelper {
             v.put("sort", i * 10);
             db.insert("categories", null, v);
         }
+        addInvestmentCategory(db);
     }
 
     // ---------- Categorias ----------
@@ -114,6 +134,11 @@ public class Db extends SQLiteOpenHelper {
         }
         Category k = new Category();
         k.name = name == null || name.isEmpty() ? Categorizer.OUTROS : name;
+        if (Categorizer.VENDA.equals(name)) {
+            k.emoji = "💰";
+            k.color = 0xFF0284C7;
+            return k;
+        }
         boolean income = Categorizer.ENTRADAS.equals(name);
         k.emoji = income ? "💰" : "🏷️";
         k.color = income ? 0xFF16A34A : 0xFF64748B;
@@ -144,7 +169,7 @@ public class Db extends SQLiteOpenHelper {
 
     /** Exclui a categoria; o que estava nela vai para "Outros". */
     public synchronized void deleteCategory(String name) {
-        if (Categorizer.OUTROS.equalsIgnoreCase(name)) return;
+        if (Categorizer.OUTROS.equalsIgnoreCase(name) || Categorizer.INVESTIMENTO.equalsIgnoreCase(name)) return;
         SQLiteDatabase db = getWritableDatabase();
         ContentValues v = new ContentValues();
         v.put("category", Categorizer.OUTROS);
@@ -234,7 +259,18 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public void deleteTx(long id) {
-        getWritableDatabase().delete("tx", "id=?", new String[]{String.valueOf(id)});
+        SQLiteDatabase db = getWritableDatabase();
+        Item i = itemForTx(id);
+        if (i != null) {
+            if (i.saleTx == id) undoSale(i);
+            else if (!i.sold()) db.delete("items", "id=?", new String[]{String.valueOf(i.id)});
+            else {
+                ContentValues v = new ContentValues();
+                v.putNull("buy_tx");
+                db.update("items", v, "id=?", new String[]{String.valueOf(i.id)});
+            }
+        }
+        db.delete("tx", "id=?", new String[]{String.valueOf(id)});
     }
 
     /**
@@ -248,8 +284,16 @@ public class Db extends SQLiteOpenHelper {
         ContentValues v = new ContentValues();
         v.put("category", category);
         v.put("confirmed", 1);
-        if (mkey.isEmpty() || t.income) {
-            return db.update("tx", v, "id=?", new String[]{String.valueOf(t.id)});
+        boolean wasInvestment = Categorizer.INVESTIMENTO.equals(t.category);
+        if (wasInvestment && !Categorizer.INVESTIMENTO.equals(category)) {
+            db.delete("items", "buy_tx=? AND sale_value IS NULL", new String[]{String.valueOf(t.id)});
+        }
+        // Investimento e vendas são decididos caso a caso: não viram regra para o estabelecimento.
+        if (mkey.isEmpty() || t.income || Categorizer.INVESTIMENTO.equals(category)) {
+            int n = db.update("tx", v, "id=?", new String[]{String.valueOf(t.id)});
+            t.category = category;
+            t.confirmed = true;
+            return n;
         }
         ContentValues r = new ContentValues();
         r.put("mkey", mkey);
@@ -271,6 +315,110 @@ public class Db extends SQLiteOpenHelper {
             while (c.moveToNext()) m.put(c.getString(0), c.getString(1));
         }
         return m;
+    }
+
+    // ---------- Investimentos (itens comprados para revender) ----------
+
+    public static class Item {
+        public long id, cost, buyTs, buyTx, saleValue = -1, saleTs, saleTx;
+        public String name;
+
+        public boolean sold() { return saleValue >= 0; }
+        public long profit() { return sold() ? saleValue - cost : 0; }
+    }
+
+    private static final String ITEM_COLS = "id, name, cost, buy_ts, buy_tx, sale_value, sale_ts, sale_tx";
+
+    private static Item readItem(Cursor c) {
+        Item i = new Item();
+        i.id = c.getLong(0); i.name = c.getString(1); i.cost = c.getLong(2); i.buyTs = c.getLong(3);
+        i.buyTx = c.isNull(4) ? 0 : c.getLong(4);
+        i.saleValue = c.isNull(5) ? -1 : c.getLong(5);
+        i.saleTs = c.isNull(6) ? 0 : c.getLong(6);
+        i.saleTx = c.isNull(7) ? 0 : c.getLong(7);
+        return i;
+    }
+
+    private List<Item> queryItems(String where, String[] args, String order) {
+        List<Item> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT " + ITEM_COLS + " FROM items WHERE " + where + " ORDER BY " + order, args)) {
+            while (c.moveToNext()) out.add(readItem(c));
+        }
+        return out;
+    }
+
+    public long addItem(String name, long cost, long buyTs, long buyTx) {
+        ContentValues v = new ContentValues();
+        v.put("name", name);
+        v.put("cost", cost);
+        v.put("buy_ts", buyTs);
+        if (buyTx > 0) v.put("buy_tx", buyTx);
+        return getWritableDatabase().insert("items", null, v);
+    }
+
+    public void updateItem(Item i) {
+        ContentValues v = new ContentValues();
+        v.put("name", i.name);
+        v.put("cost", i.cost);
+        getWritableDatabase().update("items", v, "id=?", new String[]{String.valueOf(i.id)});
+    }
+
+    public void deleteItem(long id) {
+        getWritableDatabase().delete("items", "id=?", new String[]{String.valueOf(id)});
+    }
+
+    /** Registra a venda. Se veio de uma entrada (Pix/transferência), marca a entrada como "Venda". */
+    public void sellItem(long id, long value, long ts, long saleTx) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("sale_value", value);
+        v.put("sale_ts", ts);
+        if (saleTx > 0) v.put("sale_tx", saleTx);
+        db.update("items", v, "id=?", new String[]{String.valueOf(id)});
+        if (saleTx > 0) {
+            ContentValues t = new ContentValues();
+            t.put("category", Categorizer.VENDA);
+            t.put("confirmed", 1);
+            db.update("tx", t, "id=?", new String[]{String.valueOf(saleTx)});
+        }
+    }
+
+    public void undoSale(Item i) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.putNull("sale_value");
+        v.putNull("sale_ts");
+        v.putNull("sale_tx");
+        db.update("items", v, "id=?", new String[]{String.valueOf(i.id)});
+        if (i.saleTx > 0) {
+            ContentValues t = new ContentValues();
+            t.put("category", Categorizer.ENTRADAS);
+            db.update("tx", t, "id=?", new String[]{String.valueOf(i.saleTx)});
+        }
+    }
+
+    public List<Item> itemsInStock() {
+        return queryItems("sale_value IS NULL", null, "buy_ts");
+    }
+
+    public List<Item> itemsSold(long from, long to) {
+        return queryItems("sale_value IS NOT NULL AND sale_ts>=? AND sale_ts<?",
+                new String[]{String.valueOf(from), String.valueOf(to)}, "sale_ts DESC");
+    }
+
+    public List<Item> itemsBought(long from, long to) {
+        return queryItems("buy_ts>=? AND buy_ts<?", new String[]{String.valueOf(from), String.valueOf(to)}, "buy_ts DESC");
+    }
+
+    public Item itemForTx(long txId) {
+        List<Item> l = queryItems("buy_tx=? OR sale_tx=?", new String[]{String.valueOf(txId), String.valueOf(txId)}, "id");
+        return l.isEmpty() ? null : l.get(0);
+    }
+
+    public boolean hasStock() {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM items WHERE sale_value IS NULL LIMIT 1", null)) {
+            return c.moveToFirst();
+        }
     }
 
     // ---------- Custos fixos ----------
@@ -335,6 +483,7 @@ public class Db extends SQLiteOpenHelper {
         db.delete("fixed", null, null);
         db.delete("rules", null, null);
         db.delete("unparsed", null, null);
+        db.delete("items", null, null);
         db.execSQL("DROP TABLE IF EXISTS categories");
         createCategories(db);
         categoryCache = null;

@@ -18,7 +18,7 @@ final class DemoData {
                 {0, 3290, false, "Débito", "Padaria Pão Quente", Categorizer.ALIMENTACAO, false},
                 {1, 18990, false, "Crédito", "Atacadão", Categorizer.MERCADO, true},
                 {1, 2450, false, "Crédito", "Uber Trip", Categorizer.TRANSPORTE, true},
-                {2, 520000, true, "Pix recebido", "Venda Notebook Dell", Categorizer.ENTRADAS, true},
+                {2, 350000, true, "Pix recebido", "Empresa Ltda", Categorizer.ENTRADAS, true},
                 {2, 6790, false, "Crédito", "Ifood", Categorizer.ALIMENTACAO, true},
                 {3, 15000, false, "Débito", "Posto Shell", Categorizer.TRANSPORTE, true},
                 {3, 8950, false, "Crédito", "Drogasil", Categorizer.SAUDE, true},
@@ -57,6 +57,27 @@ final class DemoData {
             x.dueDay = Integer.parseInt(f[3]);
             db.saveFixed(x);
         }
+        // Investimentos: notebooks comprados e vendidos
+        long day = 86_400_000L, nowMs = now.getTimeInMillis();
+        long dom = now.get(Calendar.DAY_OF_MONTH) - 1;
+        long d1 = Math.min(1, dom), d3 = Math.min(3, dom), d5 = Math.min(5, dom), d6 = Math.min(6, dom);
+        Db.Tx buy = new Db.Tx();
+        buy.ts = nowMs - d1 * day; buy.amount = 110000; buy.type = "Pix enviado"; buy.merchant = "Carlos Souza";
+        buy.category = Categorizer.INVESTIMENTO; buy.source = "C6 Bank"; buy.raw = "";
+        db.insertTx(buy);
+        db.addItem("Dell Latitude 5490 i5 8GB", 110000, buy.ts, buy.id);
+        db.addItem("Lenovo IdeaPad 3 i3", 85000, nowMs - d3 * day, 0);
+        long a1 = db.addItem("Acer Aspire 5 Ryzen 5", 140000, nowMs - 20 * day, 0);
+        db.sellItem(a1, 210000, nowMs - d5 * day, 0);
+        long a2 = db.addItem("HP 246 G8 i5", 95000, nowMs - 15 * day, 0);
+        db.sellItem(a2, 145000, nowMs - d6 * day, 0);
+        // Pix recebido esperando: foi venda?
+        Db.Tx in = new Db.Tx();
+        in.ts = nowMs - 3_600_000L; in.amount = 160000; in.income = true; in.type = "Pix recebido";
+        in.merchant = "Marina Alves"; in.category = Categorizer.ENTRADAS; in.confirmed = false;
+        in.source = "C6 Bank"; in.raw = "";
+        db.insertTx(in);
+
         db.addCategory("Pet");
         db.setCategoryEmoji("Pet", "🐶");
     }

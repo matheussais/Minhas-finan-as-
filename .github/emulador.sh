@@ -35,9 +35,25 @@ adb shell cmd statusbar expand-notifications
 shot 4_notificacao 3
 adb shell cmd statusbar collapse
 
+# 2b) Pix recebido simulado com notebook em estoque -> o app deve perguntar se foi venda
+cat > notif2.sh <<'EOF2'
+cmd notification post -S bigtext -t 'C6 Bank' teste2 'Pix recebido: voce recebeu R$ 1.750,00 de JOSE PEREIRA.'
+EOF2
+adb push notif2.sh /data/local/tmp/notif2.sh
+adb shell sh /data/local/tmp/notif2.sh
+sleep 5
+adb shell dumpsys notification --noredact > notif_dump2.txt
+if ! grep -q "Foi venda de notebook" notif_dump2.txt; then
+  echo "O app não perguntou se o Pix recebido foi venda de notebook." >> notif_fail.txt
+fi
+
 # 3) Escolha de categoria (com sugestão e "Criar nova categoria")
 open --ei tab 0 --ez pick_first true
 shot 5_escolher_categoria 4
+adb shell input keyevent 4
+
+open --ei tab 0 --ez pick_income true
+shot 5b_foi_venda 4
 adb shell input keyevent 4
 
 # 4) Outras telas
@@ -46,9 +62,11 @@ shot 6_categoria_mercado
 open --ei tab 1
 shot 7_lancamentos
 open --ei tab 2
-shot 8_fixos
+shot 8_investimentos
 open --ei tab 3
-shot 9_ajustes
+shot 9_fixos
+open --ei tab 4
+shot 10_ajustes
 
 # 5) Toques aleatórios por todas as telas
 adb shell monkey -p $APP --pct-syskeys 0 --throttle 300 -s 42 400 > monkey.txt 2>&1 || true

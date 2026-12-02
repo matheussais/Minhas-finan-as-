@@ -69,13 +69,15 @@ public class MainActivity extends Activity {
     static final int GREEN = 0xFF16A34A;
     static final int FIXED_COLOR = 0xFF6366F1;
     static final int VARIABLE_COLOR = 0xFFF59E0B;
+    static final int INVEST_COLOR = 0xFF0284C7;
     static final int AMBER_BG = 0xFFFFF4DE;
     static final int AMBER_TEXT = 0xFF92400E;
     private static final Locale BR = new Locale("pt", "BR");
 
-    private static final String[] TABS = {"Resumo", "Lançamentos", "Fixos", "Ajustes"};
+    private static final String[] TABS = {"Resumo", "Lançamentos", "Investimentos", "Fixos", "Ajustes"};
     private static final int[] TAB_ICONS = {R.drawable.ic_nav_resumo, R.drawable.ic_nav_lancamentos,
-            R.drawable.ic_nav_fixos, R.drawable.ic_nav_ajustes};
+            R.drawable.ic_nav_invest, R.drawable.ic_nav_fixos, R.drawable.ic_nav_ajustes};
+    static final int TAB_INVEST = 2, TAB_FIXED = 3, TAB_SETTINGS = 4;
     private static final String[] EMOJIS = {"🏷️", "🛒", "🍔", "🚗", "🏠", "💊", "🛍️", "🎬", "🎓", "💸", "📦",
             "🐶", "🎮", "💼", "🏋️", "✈️", "🎁", "👶", "💄", "🔧", "📱", "🍺", "☕", "🧾", "⛽", "💡", "🏦", "❤️"};
 
@@ -185,6 +187,9 @@ public class MainActivity extends Activity {
             if (intent.hasExtra("tab")) tab = intent.getIntExtra("tab", 0);
             if (intent.hasExtra("cat")) drillCategory = intent.getStringExtra("cat");
             if (intent.getBooleanExtra("pick_first", false)) content.post(this::classifyPending);
+            if (intent.getBooleanExtra("pick_income", false)) {
+                for (Db.Tx p : db.pendingTx()) if (p.income) { content.post(() -> pickSaleFor(p, null)); break; }
+            }
         }
     }
 
@@ -217,7 +222,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(56), dp(30));
             icon.setPadding(dp(16), dp(4), dp(16), dp(4));
             item.addView(icon, ilp);
-            TextView label = text(TABS[i], 11, MUTED, false);
+            TextView label = text(TABS[i], 10, MUTED, false);
             label.setGravity(Gravity.CENTER);
             label.setSingleLine(true);
             label.setPadding(0, dp(2), 0, 0);
@@ -258,7 +263,8 @@ public class MainActivity extends Activity {
         f.setElevation(dp(8));
         f.setContentDescription("Adicionar");
         f.setOnClickListener(v -> {
-            if (tab == 2) fixedDialog(null);
+            if (tab == TAB_FIXED) fixedDialog(null);
+            else if (tab == TAB_INVEST) itemDialog(null);
             else addTxDialog();
         });
         return f;
@@ -267,14 +273,15 @@ public class MainActivity extends Activity {
     private void render() {
         updateNav();
         content.removeAllViews();
-        fab.setVisibility(tab == 3 ? View.GONE : View.VISIBLE);
+        fab.setVisibility(tab == TAB_SETTINGS ? View.GONE : View.VISIBLE);
         switch (tab) {
             case 0:
                 if (drillCategory != null) renderCategoryDetail(drillCategory);
                 else renderSummary();
                 break;
             case 1: renderTransactions(); break;
-            case 2: renderFixed(); break;
+            case TAB_INVEST: renderInvestments(); break;
+            case TAB_FIXED: renderFixed(); break;
             default: renderSettings(); break;
         }
     }
@@ -300,13 +307,18 @@ public class MainActivity extends Activity {
         long income = 0, variable = 0, fixedTotal = 0;
         Map<String, Long> byCat = new LinkedHashMap<>();
         for (Db.Tx t : txs) {
-            if (t.income) { income += t.amount; continue; }
+            if (t.income) {
+                if (!Categorizer.VENDA.equals(t.category)) income += t.amount;
+                continue;
+            }
+            if (Categorizer.INVESTIMENTO.equals(t.category)) continue;
             variable += t.amount;
             add(byCat, t.category, t.amount);
         }
         for (Db.Fixed f : fixed) fixedTotal += f.amount;
+        Invest inv = investSummary();
         long spent = variable + fixedTotal;
-        long balance = income - spent;
+        long balance = income + inv.sold - spent - inv.bought;
 
         // Cartão principal
         LinearLayout hero = new LinearLayout(this);
@@ -324,26 +336,35 @@ public class MainActivity extends Activity {
         LinearLayout stats = new LinearLayout(this);
         stats.addView(heroStat("Entradas", income, "↑"), new LinearLayout.LayoutParams(0, -2, 1));
         stats.addView(heroStat("Variáveis", variable, "↓"), new LinearLayout.LayoutParams(0, -2, 1));
-        stats.addView(heroStat("Fixos", fixedTotal, "↻"), new LinearLayout.LayoutParams(0, -2, 1));
         hero.addView(stats);
+        LinearLayout stats2 = new LinearLayout(this);
+        stats2.setPadding(0, dp(10), 0, 0);
+        stats2.addView(heroStat("Fixos", fixedTotal, "↻"), new LinearLayout.LayoutParams(0, -2, 1));
+        stats2.addView(heroStat("Lucro notebooks", inv.profit, "💻"), new LinearLayout.LayoutParams(0, -2, 1));
+        hero.addView(stats2);
         content.addView(hero, cardParams());
 
-        // Fixos x variáveis
+        // Investimentos
+        content.addView(investCard(inv));
+
+        // Para onde foi o dinheiro
+        long out = spent + inv.bought;
         LinearLayout split = card();
-        split.addView(cardTitle("Fixos x variáveis", spent > 0 ? "Total gasto: " + TextUtil.money(spent) : null));
+        split.addView(cardTitle("Para onde foi o dinheiro", out > 0 ? "Total que saiu: " + TextUtil.money(out) : null));
         SplitBar bar = new SplitBar(this);
-        bar.setData(new float[]{fixedTotal, variable}, new int[]{FIXED_COLOR, VARIABLE_COLOR});
+        bar.setData(new float[]{fixedTotal, variable, inv.bought}, new int[]{FIXED_COLOR, VARIABLE_COLOR, INVEST_COLOR});
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.topMargin = dp(14);
         blp.bottomMargin = dp(12);
         split.addView(bar, blp);
-        split.addView(legendRow(FIXED_COLOR, "Custos fixos", fixedTotal, spent));
-        split.addView(legendRow(VARIABLE_COLOR, "Gastos variáveis", variable, spent));
+        split.addView(legendRow(FIXED_COLOR, "Custos fixos", fixedTotal, out));
+        split.addView(legendRow(VARIABLE_COLOR, "Gastos variáveis", variable, out));
+        split.addView(legendRow(INVEST_COLOR, "Investimentos", inv.bought, out));
         content.addView(split);
 
         // Pizza dos variáveis
         LinearLayout pie = card();
-        pie.addView(cardTitle("Gastos variáveis", "Toque numa categoria para ver os gastos"));
+        pie.addView(cardTitle("Gastos variáveis", "Seus gastos do dia a dia · toque numa categoria"));
         if (byCat.isEmpty()) {
             pie.addView(emptyState("🧾", "Nenhum gasto variável neste mês",
                     "Quando chegar uma compra ou Pix, ela aparece aqui."));
@@ -381,7 +402,7 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(0, -2, 1));
         TextView manage = text("Gerenciar", 14, PRIMARY, true);
         manage.setPadding(dp(10), dp(8), 0, dp(8));
-        manage.setOnClickListener(v -> { tab = 2; render(); });
+        manage.setOnClickListener(v -> { tab = TAB_FIXED; render(); });
         head.addView(manage);
         fx.addView(head);
         if (fixed.isEmpty()) {
@@ -455,6 +476,345 @@ public class MainActivity extends Activity {
         chev.setPadding(dp(10), 0, 0, 0);
         row.addView(chev);
         return row;
+    }
+
+    // =====================================================================
+    // Investimentos (compra e venda de notebooks)
+    // =====================================================================
+
+    static class Invest {
+        long bought, sold, profit, stockValue;
+        int boughtCount, soldCount, stockCount;
+        List<Db.Item> stock, soldItems, boughtItems;
+    }
+
+    private Invest investSummary() {
+        Invest r = new Invest();
+        r.boughtItems = db.itemsBought(monthStart(), monthEnd());
+        r.soldItems = db.itemsSold(monthStart(), monthEnd());
+        r.stock = db.itemsInStock();
+        for (Db.Item i : r.boughtItems) { r.bought += i.cost; r.boughtCount++; }
+        for (Db.Item i : r.soldItems) { r.sold += i.saleValue; r.profit += i.profit(); r.soldCount++; }
+        for (Db.Item i : r.stock) { r.stockValue += i.cost; r.stockCount++; }
+        return r;
+    }
+
+    private View investCard(Invest inv) {
+        LinearLayout c = card();
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(cardTitle("💻 Investimentos", "Compra e venda de notebooks no mês"), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView open = text("Ver", 14, PRIMARY, true);
+        open.setPadding(dp(10), dp(8), 0, dp(8));
+        head.addView(open);
+        c.addView(head);
+        TextView lucro = text((inv.profit >= 0 ? "+ " : "- ") + TextUtil.money(Math.abs(inv.profit)), 28, inv.profit >= 0 ? GREEN : RED, true);
+        lucro.setPadding(0, dp(10), 0, 0);
+        c.addView(lucro);
+        c.addView(text("de lucro em " + inv.soldCount + (inv.soldCount == 1 ? " venda" : " vendas"), 13, MUTED, false));
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, dp(14), 0, 0);
+        row.addView(miniStat("Comprado", TextUtil.money(inv.bought), inv.boughtCount + " un."), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(miniStat("Vendido", TextUtil.money(inv.sold), inv.soldCount + " un."), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(miniStat("Em estoque", TextUtil.money(inv.stockValue), inv.stockCount + " un."), new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(row);
+        c.setOnClickListener(v -> { tab = TAB_INVEST; scroll.scrollTo(0, 0); render(); });
+        return c;
+    }
+
+    private View miniStat(String label, String value, String sub) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.addView(text(label, 12, MUTED, false));
+        TextView v = text(value, 14, TEXT, true);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        l.addView(v);
+        l.addView(text(sub, 12, MUTED, false));
+        return l;
+    }
+
+    private void renderInvestments() {
+        content.addView(pageHeader("Investimentos", "Compra e venda de notebooks"));
+        addTopNotices();
+        Invest inv = investSummary();
+
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF075985, 0xFF0EA5E9});
+        g.setCornerRadius(dp(26));
+        hero.setBackground(g);
+        hero.setElevation(dp(6));
+        hero.setPadding(dp(20), dp(12), dp(20), dp(20));
+        hero.addView(monthNav(Color.WHITE));
+        hero.addView(text("Lucro do mês", 14, 0xCCFFFFFF, false));
+        TextView lucro = text((inv.profit < 0 ? "- " : "") + TextUtil.money(Math.abs(inv.profit)), 34, Color.WHITE, true);
+        lucro.setPadding(0, dp(2), 0, dp(14));
+        hero.addView(lucro);
+        LinearLayout st = new LinearLayout(this);
+        st.addView(heroStat("Comprado", inv.bought, "↓"), new LinearLayout.LayoutParams(0, -2, 1));
+        st.addView(heroStat("Vendido", inv.sold, "↑"), new LinearLayout.LayoutParams(0, -2, 1));
+        st.addView(heroStat("Estoque", inv.stockValue, "📦"), new LinearLayout.LayoutParams(0, -2, 1));
+        hero.addView(st);
+        content.addView(hero, cardParams());
+
+        LinearLayout stock = card();
+        stock.addView(cardTitle("Em estoque · " + inv.stockCount,
+                inv.stockCount == 0 ? null : TextUtil.money(inv.stockValue) + " investidos · toque para vender"));
+        if (inv.stock.isEmpty()) {
+            stock.addView(emptyState("💻", "Nenhum notebook em estoque",
+                    "Quando uma compra chegar, escolha \"Investimento\". Ou toque em + para cadastrar."));
+        } else {
+            for (Db.Item i : inv.stock) stock.addView(itemRow(i));
+        }
+        content.addView(stock);
+
+        LinearLayout sold = card();
+        sold.addView(cardTitle("Vendidos no mês · " + inv.soldCount,
+                inv.soldCount == 0 ? null : "Lucro: " + TextUtil.money(inv.profit)));
+        if (inv.soldItems.isEmpty()) {
+            sold.addView(emptyState("💰", "Nenhuma venda neste mês",
+                    "Quando cair um Pix ou transferência, o app pergunta se foi venda."));
+        } else {
+            for (Db.Item i : inv.soldItems) sold.addView(itemRow(i));
+        }
+        content.addView(sold);
+    }
+
+    private View itemRow(Db.Item i) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(10), dp(4), dp(10));
+        row.setBackground(ripple(SURFACE, 12));
+        TextView badge = text(i.sold() ? "💰" : "💻", 20, TEXT, false);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(round(withAlpha(INVEST_COLOR, 0x22), 14));
+        row.addView(badge, badgeParams());
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView name = text(i.name, 15, TEXT, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(name);
+        SimpleDateFormat f = new SimpleDateFormat("dd/MM", BR);
+        String sub;
+        if (i.sold()) {
+            sub = "Comprado " + TextUtil.money(i.cost) + " → vendido " + TextUtil.money(i.saleValue);
+        } else {
+            long days = Math.max(0, (System.currentTimeMillis() - i.buyTs) / 86_400_000L);
+            sub = "Comprado em " + f.format(new Date(i.buyTs)) + " · há " + days + (days == 1 ? " dia" : " dias");
+        }
+        TextView s = text(sub, 12, MUTED, false);
+        s.setSingleLine(true);
+        s.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(s);
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setGravity(Gravity.END);
+        if (i.sold()) {
+            long p = i.profit();
+            right.addView(text((p >= 0 ? "+ " : "- ") + TextUtil.money(Math.abs(p)), 15, p >= 0 ? GREEN : RED, true));
+            int margin = i.cost > 0 ? (int) Math.round(p * 100.0 / i.cost) : 0;
+            TextView m = text(margin + "%", 12, MUTED, false);
+            m.setGravity(Gravity.END);
+            right.addView(m);
+        } else {
+            right.addView(text(TextUtil.money(i.cost), 15, TEXT, true));
+        }
+        right.setPadding(dp(8), 0, 0, 0);
+        row.addView(right);
+        row.setOnClickListener(v -> itemOptions(i));
+        return row;
+    }
+
+    private void itemOptions(Db.Item i) {
+        String[] opts = i.sold()
+                ? new String[]{"Editar", "Desfazer venda", "Excluir"}
+                : new String[]{"Registrar venda", "Editar", "Excluir"};
+        new AlertDialog.Builder(this).setTitle(i.name).setItems(opts, (d, w) -> {
+            String o = opts[w];
+            if (o.equals("Registrar venda")) sellDialog(i, -1, 0);
+            else if (o.equals("Editar")) itemDialog(i);
+            else if (o.equals("Desfazer venda")) { db.undoSale(i); render(); }
+            else confirm("Excluir \"" + i.name + "\"?", () -> { db.deleteItem(i.id); render(); });
+        }).show();
+    }
+
+    /** Cadastrar (ou editar) um notebook comprado. */
+    private void itemDialog(Db.Item existing) {
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        EditText name = input("O que é (ex.: Dell Latitude i5 8GB)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        EditText cost = moneyInput("Quanto pagou (ex.: 1200,00)");
+        if (existing != null) {
+            name.setText(existing.name);
+            cost.setText(TextUtil.money(existing.cost).replace("R$ ", ""));
+        }
+        f.addView(name);
+        f.addView(cost);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle(existing == null ? "Notebook comprado" : "Editar")
+                .setView(pad(f)).setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n = name.getText().toString().trim();
+            long c = TextUtil.parseMoney(cost.getText().toString());
+            if (n.isEmpty()) { name.setError("Informe o que é"); return; }
+            if (c <= 0) { cost.setError("Valor inválido"); return; }
+            if (existing != null) {
+                existing.name = n;
+                existing.cost = c;
+                db.updateItem(existing);
+            } else {
+                db.addItem(n, c, timestampForSelectedMonth(), 0);
+            }
+            dlg.dismiss();
+            render();
+        }));
+        dlg.show();
+    }
+
+    /** Registrar a venda de um item (valor digitado ou vindo de uma entrada). */
+    private void sellDialog(Db.Item i, long presetValue, long saleTx) {
+        EditText value = moneyInput("Valor da venda (ex.: 1800,00)");
+        if (presetValue > 0) value.setText(TextUtil.money(presetValue).replace("R$ ", ""));
+        TextView hint = text("Pagou " + TextUtil.money(i.cost), 13, MUTED, false);
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        f.addView(hint);
+        f.addView(value);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Venda: " + i.name).setView(pad(f))
+                .setPositiveButton("Registrar", null).setNegativeButton("Cancelar", null).create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            long val = TextUtil.parseMoney(value.getText().toString());
+            if (val <= 0) { value.setError("Valor inválido"); return; }
+            db.sellItem(i.id, val, saleTx > 0 ? db.getTx(saleTx).ts : timestampForSelectedMonth(), saleTx);
+            dlg.dismiss();
+            long p = val - i.cost;
+            toast((p >= 0 ? "Lucro de " : "Prejuízo de ") + TextUtil.money(Math.abs(p)) + " 💰");
+            render();
+        }));
+        dlg.show();
+    }
+
+    /** Entrada recebida: foi venda de qual notebook? */
+    private void pickSaleFor(Db.Tx t, Runnable after) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(8));
+        box.addView(text("Foi venda de notebook?", 20, TEXT, true));
+        TextView sub = text("Recebeu " + TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " de " + t.merchant)
+                + "\n" + t.type + (t.source == null || t.source.isEmpty() ? "" : " · " + t.source), 14, MUTED, false);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(340)));
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box)
+                .setNegativeButton("Depois", (d, w) -> { classifying = false; render(); })
+                .setOnCancelListener(d -> { classifying = false; render(); })
+                .create();
+
+        TextView no = text("Não, é outra entrada", 16, TEXT, true);
+        no.setPadding(dp(14), dp(14), dp(8), dp(14));
+        no.setBackground(ripple(LINE, 14));
+        no.setOnClickListener(v -> {
+            dlg.dismiss();
+            db.changeCategory(t, Categorizer.ENTRADAS);
+            AskCategory.cancel(this, t.id);
+            render();
+            if (after != null) after.run();
+        });
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, -2);
+        np.bottomMargin = dp(10);
+        list.addView(no, np);
+
+        List<Db.Item> stock = db.itemsInStock();
+        if (!stock.isEmpty()) list.addView(label("Qual foi vendido?"));
+        for (Db.Item i : stock) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(8), dp(10), dp(8), dp(10));
+            row.setBackground(ripple(SURFACE, 14));
+            TextView b = text("💻", 20, TEXT, false);
+            b.setGravity(Gravity.CENTER);
+            b.setBackground(round(withAlpha(INVEST_COLOR, 0x22), 14));
+            row.addView(b, badgeParams());
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.addView(text(i.name, 15, TEXT, true));
+            long p = t.amount - i.cost;
+            col.addView(text("Pagou " + TextUtil.money(i.cost) + " · lucro " + (p >= 0 ? "" : "-") + TextUtil.money(Math.abs(p)), 12, p >= 0 ? GREEN : RED, false));
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            row.setOnClickListener(v -> {
+                dlg.dismiss();
+                db.sellItem(i.id, t.amount, t.ts, t.id);
+                AskCategory.cancel(this, t.id);
+                toast((p >= 0 ? "Lucro de " : "Prejuízo de ") + TextUtil.money(Math.abs(p)) + " 💰");
+                render();
+                if (after != null) after.run();
+            });
+            list.addView(row);
+        }
+        TextView other = text("＋  Vendi um que não está na lista", 15, PRIMARY, true);
+        other.setPadding(dp(14), dp(14), dp(8), dp(14));
+        other.setOnClickListener(v -> {
+            dlg.dismiss();
+            unlistedSaleDialog(t, after);
+        });
+        list.addView(other);
+        dlg.show();
+    }
+
+    private void unlistedSaleDialog(Db.Tx t, Runnable after) {
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        EditText name = input("O que vendeu (ex.: Lenovo i3)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        EditText cost = moneyInput("Quanto tinha pago");
+        f.addView(text("Venda de " + TextUtil.money(t.amount), 13, MUTED, false));
+        f.addView(name);
+        f.addView(cost);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Notebook vendido").setView(pad(f))
+                .setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n = name.getText().toString().trim();
+            long c = TextUtil.parseMoney(cost.getText().toString());
+            if (n.isEmpty()) { name.setError("Informe o que vendeu"); return; }
+            if (c < 0) { cost.setError("Valor inválido"); return; }
+            long id = db.addItem(n, c, t.ts, 0);
+            db.sellItem(id, t.amount, t.ts, t.id);
+            AskCategory.cancel(this, t.id);
+            dlg.dismiss();
+            render();
+            if (after != null) after.run();
+        }));
+        dlg.show();
+    }
+
+    /** Compra marcada como investimento: pergunta o que foi comprado. */
+    private void nameInvestment(Db.Tx t, Runnable after) {
+        if (db.itemForTx(t.id) != null) { if (after != null) after.run(); return; }
+        EditText name = input("O que comprou (ex.: Dell Latitude i5 8GB)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        name.setText(AskCategory.defaultItemName(t));
+        name.selectAll();
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        f.addView(text("Compra de " + TextUtil.money(t.amount) + " vai para o estoque", 13, MUTED, false));
+        f.addView(name);
+        new AlertDialog.Builder(this).setTitle("💻 Investimento").setView(pad(f))
+                .setPositiveButton("Salvar", (d, w) -> {
+                    String n = name.getText().toString().trim();
+                    db.addItem(n.isEmpty() ? AskCategory.defaultItemName(t) : n, t.amount, t.ts, t.id);
+                    render();
+                    if (after != null) after.run();
+                })
+                .setOnCancelListener(d -> {
+                    db.addItem(AskCategory.defaultItemName(t), t.amount, t.ts, t.id);
+                    render();
+                    if (after != null) after.run();
+                })
+                .show();
     }
 
     // ---------- Detalhe de uma categoria ----------
@@ -591,7 +951,7 @@ public class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(title);
         if (!t.confirmed) {
-            TextView tag = text("Escolher categoria", 12, AMBER_TEXT, true);
+            TextView tag = text(t.income ? "Foi venda?" : "Escolher categoria", 12, AMBER_TEXT, true);
             tag.setBackground(round(AMBER_BG, 8));
             tag.setPadding(dp(8), dp(2), dp(8), dp(2));
             LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2);
@@ -599,13 +959,18 @@ public class MainActivity extends Activity {
             col.addView(tag, tl);
         } else {
             String sub = c.name + " · " + t.type + " · " + when;
+            if (Categorizer.INVESTIMENTO.equals(t.category) || Categorizer.VENDA.equals(t.category)) {
+                Db.Item it = db.itemForTx(t.id);
+                if (it != null) sub = (t.income ? "Venda · " : "Estoque · ") + it.name + " · " + when;
+            }
             TextView s = text(sub, 12, MUTED, false);
             s.setSingleLine(true);
             s.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(s);
         }
         row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView amt = text((t.income ? "+ " : "- ") + TextUtil.money(t.amount), 15, t.income ? GREEN : TEXT, true);
+        TextView amt = text((t.income ? "+ " : "- ") + TextUtil.money(t.amount), 15,
+                t.income ? GREEN : Categorizer.INVESTIMENTO.equals(t.category) ? INVEST_COLOR : TEXT, true);
         amt.setPadding(dp(8), 0, 0, 0);
         row.addView(amt);
         row.setOnClickListener(v -> {
@@ -670,6 +1035,9 @@ public class MainActivity extends Activity {
             t.category = t.income ? Categorizer.ENTRADAS : chosen[0];
             t.ts = timestampForSelectedMonth();
             if (!db.insertTx(t)) toast("Já existe um lançamento igual agora há pouco.");
+            else if (Categorizer.INVESTIMENTO.equals(t.category)) {
+                db.addItem(t.merchant.isEmpty() ? "Notebook" : t.merchant, t.amount, t.ts, t.id);
+            }
             dlg.dismiss();
             render();
         }));
@@ -687,7 +1055,7 @@ public class MainActivity extends Activity {
     /** Pergunta a categoria de um lançamento; ao escolher, aprende para o estabelecimento. */
     private void pickCategoryFor(Db.Tx t, Runnable after) {
         if (t.income) {
-            toast("Entradas ficam sempre em \"" + Categorizer.ENTRADAS + "\".");
+            pickSaleFor(t, after);
             return;
         }
         String subtitle = TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " · " + t.merchant)
@@ -695,6 +1063,10 @@ public class MainActivity extends Activity {
         showCategoryPicker("Qual categoria?", subtitle, t.category, name -> {
             int n = db.changeCategory(t, name);
             AskCategory.cancel(this, t.id);
+            if (Categorizer.INVESTIMENTO.equals(name)) {
+                nameInvestment(t, after);
+                return;
+            }
             if (n > 1) toast(n + " lançamentos de \"" + t.merchant + "\" foram para " + name + ".");
             render();
             if (after != null) after.run();
@@ -1033,7 +1405,7 @@ public class MainActivity extends Activity {
     }
 
     private void categoryOptions(Db.Category c) {
-        boolean canDelete = !Categorizer.OUTROS.equalsIgnoreCase(c.name);
+        boolean canDelete = !Categorizer.OUTROS.equalsIgnoreCase(c.name) && !Categorizer.INVESTIMENTO.equalsIgnoreCase(c.name);
         String[] opts = canDelete ? new String[]{"Trocar ícone", "Excluir"} : new String[]{"Trocar ícone"};
         new AlertDialog.Builder(this).setTitle(c.emoji + "  " + c.name).setItems(opts, (d, w) -> {
             if (w == 0) {
@@ -1088,7 +1460,7 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.addView(text(n == 1 ? "1 lançamento novo" : n + " lançamentos novos", 15, AMBER_TEXT, true));
-        col.addView(text("Escolha a categoria", 13, AMBER_TEXT, false));
+        col.addView(text("Escolha a categoria ou se foi venda", 13, AMBER_TEXT, false));
         b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
         TextView go = text("Classificar", 14, Color.WHITE, true);
         go.setBackground(round(0xFFD97706, 14));

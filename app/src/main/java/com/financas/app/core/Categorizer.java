@@ -21,6 +21,10 @@ public final class Categorizer {
     public static final String TRANSFERENCIAS = "Pix e transferências";
     public static final String ENTRADAS = "Entradas";
     public static final String OUTROS = "Outros";
+    /** Compra para revenda (ex.: notebooks). Não entra nos gastos variáveis. */
+    public static final String INVESTIMENTO = "Investimento";
+    /** Entrada que é a venda de um item de investimento. */
+    public static final String VENDA = "Venda";
     /** Posição de "Outros" na lista (as categorias criadas por você ficam logo antes). */
     public static final int OUTROS_SORT = 90;
 

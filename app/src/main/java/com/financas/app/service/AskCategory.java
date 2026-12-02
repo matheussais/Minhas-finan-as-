@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 
 import com.financas.app.MainActivity;
 import com.financas.app.R;
+import com.financas.app.core.Categorizer;
 import com.financas.app.core.TextUtil;
 import com.financas.app.data.Db;
 
@@ -44,11 +45,17 @@ public final class AskCategory {
 
     /** Decide se este lançamento precisa da sua confirmação. */
     public static boolean shouldAsk(Context c, Db.Tx t, boolean hasLearnedRule) {
-        if (t.income) return false;
         String m = mode(c);
         if (ASK_NEVER.equals(m)) return false;
+        // Entrada: pergunta se foi venda de um item do estoque (só se houver estoque).
+        if (t.income) return Db.get(c).hasStock();
         if (ASK_ALWAYS.equals(m)) return true;
         return !hasLearnedRule;
+    }
+
+    /** Nome padrão do item quando a compra vira investimento pelo botão da notificação. */
+    public static String defaultItemName(Db.Tx t) {
+        return t.merchant == null || t.merchant.isEmpty() ? "Notebook" : "Notebook · " + t.merchant;
     }
 
     public static void notify(Context c, Db.Tx t) {
@@ -69,8 +76,33 @@ public final class AskCategory {
         PendingIntent confirmPi = PendingIntent.getBroadcast(c, id, confirm,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        String fromWho = t.merchant.isEmpty() ? "" : (t.income ? " de " : " em ") + t.merchant;
+        String what = TextUtil.money(t.amount) + fromWho;
+        if (t.income) {
+            Intent no = new Intent(c, CategoryActionReceiver.class).setAction(ACTION_CONFIRM)
+                    .putExtra(EXTRA_TX, t.id).putExtra(EXTRA_CATEGORY, Categorizer.ENTRADAS);
+            PendingIntent noPi = PendingIntent.getBroadcast(c, id, no,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification n = new Notification.Builder(c, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_tx)
+                    .setColor(0xFF0F7A5A)
+                    .setContentTitle("Recebeu " + what)
+                    .setContentText("Foi venda de notebook? Toque para escolher qual.")
+                    .setStyle(new Notification.BigTextStyle().bigText("Recebeu " + what + " (" + t.type + ").\nFoi venda de notebook? Toque para escolher qual."))
+                    .setContentIntent(openPi)
+                    .setAutoCancel(true)
+                    .addAction(new Notification.Action.Builder(null, "💰 Foi venda", openPi).build())
+                    .addAction(new Notification.Action.Builder(null, "Não", noPi).build())
+                    .build();
+            post(nm, id, n);
+            return;
+        }
+
+        Intent inv = new Intent(c, CategoryActionReceiver.class).setAction(ACTION_CONFIRM)
+                .putExtra(EXTRA_TX, t.id).putExtra(EXTRA_CATEGORY, Categorizer.INVESTIMENTO);
+        PendingIntent invPi = PendingIntent.getBroadcast(c, id + 1_000_000, inv,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Db.Category cat = Db.get(c).category(t.category);
-        String what = TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " em " + t.merchant);
         Notification n = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_tx)
                 .setColor(0xFF0F7A5A)
@@ -80,8 +112,13 @@ public final class AskCategory {
                 .setContentIntent(openPi)
                 .setAutoCancel(true)
                 .addAction(new Notification.Action.Builder(null, "✓ " + cat.name, confirmPi).build())
-                .addAction(new Notification.Action.Builder(null, "Outra categoria", openPi).build())
+                .addAction(new Notification.Action.Builder(null, "💻 Investimento", invPi).build())
+                .addAction(new Notification.Action.Builder(null, "Outra", openPi).build())
                 .build();
+        post(nm, id, n);
+    }
+
+    private static void post(NotificationManager nm, int id, Notification n) {
         try {
             nm.notify("tx", id, n);
         } catch (SecurityException ignored) {
