@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import com.financas.app.core.Categorizer;
 import com.financas.app.core.TextUtil;
 
 import java.util.ArrayList;
@@ -15,7 +16,7 @@ import java.util.Map;
 
 /** Banco de dados local (fica só no celular). */
 public class Db extends SQLiteOpenHelper {
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static Db instance;
 
     public static synchronized Db get(Context c) {
@@ -27,30 +28,138 @@ public class Db extends SQLiteOpenHelper {
         super(c, "financas.db", null, VERSION);
     }
 
+    /** Categorias padrão: nome, emoji, cor. */
+    private static final Object[][] DEFAULT_CATEGORIES = {
+            {Categorizer.MERCADO, "🛒", 0xFF16A34A},
+            {Categorizer.ALIMENTACAO, "🍔", 0xFFF97316},
+            {Categorizer.TRANSPORTE, "🚗", 0xFF2563EB},
+            {Categorizer.CASA, "🏠", 0xFF7C3AED},
+            {Categorizer.SAUDE, "💊", 0xFFE11D48},
+            {Categorizer.COMPRAS, "🛍️", 0xFFDB2777},
+            {Categorizer.LAZER, "🎬", 0xFF0891B2},
+            {Categorizer.EDUCACAO, "🎓", 0xFFCA8A04},
+            {Categorizer.TRANSFERENCIAS, "💸", 0xFF0D9488},
+            {Categorizer.OUTROS, "📦", 0xFF64748B},
+    };
+
+    /** Cores para categorias criadas por você. */
+    private static final int[] CUSTOM_COLORS = {
+            0xFF9333EA, 0xFF059669, 0xFFEA580C, 0xFF4F46E5, 0xFFBE123C,
+            0xFF0284C7, 0xFF65A30D, 0xFFC026D3, 0xFFB45309, 0xFF0F766E};
+
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE tx (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, amount INTEGER NOT NULL, " +
                 "income INTEGER NOT NULL, type TEXT, merchant TEXT, mkey TEXT, category TEXT, " +
-                "source TEXT, raw TEXT)");
+                "source TEXT, raw TEXT, confirmed INTEGER NOT NULL DEFAULT 1)");
         db.execSQL("CREATE INDEX tx_ts ON tx(ts)");
         db.execSQL("CREATE TABLE fixed (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, amount INTEGER NOT NULL, " +
                 "category TEXT, due_day INTEGER)");
         db.execSQL("CREATE TABLE rules (mkey TEXT PRIMARY KEY, category TEXT NOT NULL)");
         db.execSQL("CREATE TABLE unparsed (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, source TEXT, text TEXT)");
+        createCategories(db);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldV, int newV) {
-        // Versões futuras: migrar aqui.
+        if (oldV < 2) {
+            db.execSQL("ALTER TABLE tx ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1");
+            createCategories(db);
+        }
+    }
+
+    private void createCategories(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE categories (name TEXT PRIMARY KEY COLLATE NOCASE, emoji TEXT, color INTEGER, sort INTEGER)");
+        for (int i = 0; i < DEFAULT_CATEGORIES.length; i++) {
+            ContentValues v = new ContentValues();
+            v.put("name", (String) DEFAULT_CATEGORIES[i][0]);
+            v.put("emoji", (String) DEFAULT_CATEGORIES[i][1]);
+            v.put("color", (Integer) DEFAULT_CATEGORIES[i][2]);
+            v.put("sort", i * 10);
+            db.insert("categories", null, v);
+        }
+    }
+
+    // ---------- Categorias ----------
+
+    public static class Category {
+        public String name, emoji;
+        public int color;
+    }
+
+    private List<Category> categoryCache;
+
+    /** Categorias de gasto, na ordem de exibição. */
+    public synchronized List<Category> categories() {
+        if (categoryCache == null) {
+            List<Category> out = new ArrayList<>();
+            try (Cursor c = getReadableDatabase().rawQuery("SELECT name, emoji, color FROM categories ORDER BY sort, name", null)) {
+                while (c.moveToNext()) {
+                    Category k = new Category();
+                    k.name = c.getString(0); k.emoji = c.getString(1); k.color = c.getInt(2);
+                    out.add(k);
+                }
+            }
+            categoryCache = out;
+        }
+        return categoryCache;
+    }
+
+    /** Dados de exibição de uma categoria (inclusive "Entradas" e nomes desconhecidos). */
+    public Category category(String name) {
+        if (name != null) {
+            for (Category k : categories()) if (k.name.equalsIgnoreCase(name)) return k;
+        }
+        Category k = new Category();
+        k.name = name == null || name.isEmpty() ? Categorizer.OUTROS : name;
+        boolean income = Categorizer.ENTRADAS.equals(name);
+        k.emoji = income ? "💰" : "🏷️";
+        k.color = income ? 0xFF16A34A : 0xFF64748B;
+        return k;
+    }
+
+    /** Cria uma categoria (ou devolve a existente com o mesmo nome). */
+    public synchronized Category addCategory(String name) {
+        String n = name.trim();
+        for (Category k : categories()) if (k.name.equalsIgnoreCase(n)) return k;
+        int count = categories().size();
+        ContentValues v = new ContentValues();
+        v.put("name", n);
+        v.put("emoji", "🏷️");
+        v.put("color", CUSTOM_COLORS[count % CUSTOM_COLORS.length]);
+        v.put("sort", Categorizer.OUTROS_SORT - 1); // antes de "Outros"
+        getWritableDatabase().insert("categories", null, v);
+        categoryCache = null;
+        return category(n);
+    }
+
+    public synchronized void setCategoryEmoji(String name, String emoji) {
+        ContentValues v = new ContentValues();
+        v.put("emoji", emoji);
+        getWritableDatabase().update("categories", v, "name=?", new String[]{name});
+        categoryCache = null;
+    }
+
+    /** Exclui a categoria; o que estava nela vai para "Outros". */
+    public synchronized void deleteCategory(String name) {
+        if (Categorizer.OUTROS.equalsIgnoreCase(name)) return;
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("category", Categorizer.OUTROS);
+        db.update("tx", v, "category=?", new String[]{name});
+        db.update("fixed", v, "category=?", new String[]{name});
+        db.delete("rules", "category=?", new String[]{name});
+        db.delete("categories", "name=?", new String[]{name});
+        categoryCache = null;
     }
 
     // ---------- Lançamentos ----------
 
     public static class Tx {
         public long id, ts, amount;
-        public boolean income;
+        public boolean income, confirmed = true;
         public String type, merchant, category, source, raw;
 
         public String title() {
@@ -59,10 +168,21 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
+    private static final String TX_COLS = "id, ts, amount, income, type, merchant, category, source, raw, confirmed";
+
+    private static Tx readTx(Cursor c) {
+        Tx t = new Tx();
+        t.id = c.getLong(0); t.ts = c.getLong(1); t.amount = c.getLong(2); t.income = c.getInt(3) == 1;
+        t.type = c.getString(4); t.merchant = c.getString(5); t.category = c.getString(6);
+        t.source = c.getString(7); t.raw = c.getString(8); t.confirmed = c.getInt(9) == 1;
+        if (t.merchant == null) t.merchant = "";
+        return t;
+    }
+
     /**
      * Salva um lançamento. Ignora se já existe um igual (mesmo valor e estabelecimento) em até 3 minutos —
      * evita duplicar quando o banco manda a mesma compra por app e SMS, ou atualiza a notificação.
-     * @return true se salvou.
+     * @return true se salvou (t.id fica preenchido).
      */
     public synchronized boolean insertTx(Tx t) {
         SQLiteDatabase db = getWritableDatabase();
@@ -81,6 +201,7 @@ public class Db extends SQLiteOpenHelper {
         v.put("category", t.category);
         v.put("source", t.source);
         v.put("raw", t.raw);
+        v.put("confirmed", t.confirmed ? 1 : 0);
         t.id = db.insert("tx", null, v);
         return t.id > 0;
     }
@@ -88,15 +209,26 @@ public class Db extends SQLiteOpenHelper {
     public List<Tx> listTx(long from, long to) {
         List<Tx> out = new ArrayList<>();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id, ts, amount, income, type, merchant, category, source, raw FROM tx WHERE ts>=? AND ts<? ORDER BY ts DESC",
+                "SELECT " + TX_COLS + " FROM tx WHERE ts>=? AND ts<? ORDER BY ts DESC",
                 new String[]{String.valueOf(from), String.valueOf(to)})) {
-            while (c.moveToNext()) {
-                Tx t = new Tx();
-                t.id = c.getLong(0); t.ts = c.getLong(1); t.amount = c.getLong(2); t.income = c.getInt(3) == 1;
-                t.type = c.getString(4); t.merchant = c.getString(5); t.category = c.getString(6);
-                t.source = c.getString(7); t.raw = c.getString(8);
-                out.add(t);
-            }
+            while (c.moveToNext()) out.add(readTx(c));
+        }
+        return out;
+    }
+
+    public Tx getTx(long id) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT " + TX_COLS + " FROM tx WHERE id=?",
+                new String[]{String.valueOf(id)})) {
+            return c.moveToFirst() ? readTx(c) : null;
+        }
+    }
+
+    /** Lançamentos esperando você escolher a categoria (mais antigos primeiro). */
+    public List<Tx> pendingTx() {
+        List<Tx> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT " + TX_COLS + " FROM tx WHERE confirmed=0 ORDER BY ts", null)) {
+            while (c.moveToNext()) out.add(readTx(c));
         }
         return out;
     }
@@ -106,7 +238,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     /**
-     * Muda a categoria. Se o lançamento tem estabelecimento, aprende a regra e
+     * Define a categoria (e confirma). Se o lançamento tem estabelecimento, aprende a regra e
      * aplica a todos os lançamentos desse mesmo estabelecimento.
      * @return quantos lançamentos foram alterados.
      */
@@ -115,6 +247,7 @@ public class Db extends SQLiteOpenHelper {
         String mkey = TextUtil.merchantKey(t.merchant);
         ContentValues v = new ContentValues();
         v.put("category", category);
+        v.put("confirmed", 1);
         if (mkey.isEmpty() || t.income) {
             return db.update("tx", v, "id=?", new String[]{String.valueOf(t.id)});
         }
@@ -196,11 +329,14 @@ public class Db extends SQLiteOpenHelper {
         return out;
     }
 
-    public void clearAll() {
+    public synchronized void clearAll() {
         SQLiteDatabase db = getWritableDatabase();
         db.delete("tx", null, null);
         db.delete("fixed", null, null);
         db.delete("rules", null, null);
         db.delete("unparsed", null, null);
+        db.execSQL("DROP TABLE IF EXISTS categories");
+        createCategories(db);
+        categoryCache = null;
     }
 }

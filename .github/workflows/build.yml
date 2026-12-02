@@ -1,8 +1,10 @@
 name: Gerar APK e publicar atualização
 
+# Em qualquer branch: compila, testa no celular virtual e tira prints.
+# Só na main: publica a versão (o app instalado avisa que tem atualização).
 on:
   push:
-    branches: [main]
+    branches-ignore: [prints]
   workflow_dispatch:
 
 permissions:
@@ -10,8 +12,9 @@ permissions:
 
 jobs:
   emulador:
+    name: Teste no celular virtual
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
 
@@ -23,10 +26,19 @@ jobs:
       - name: SDK do Android
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Gerar APK de teste
+      - name: Compilar e testar o leitor
         run: |
+          set +e
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew test assembleDebug --no-daemon > build.log 2>&1
+          status=$?
+          tail -30 build.log
+          if [ $status -ne 0 ]; then
+            grep -E "error:|FAILED|What went wrong|Exception" -A4 build.log | head -80 > err.txt
+            msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' err.txt)
+            echo "::error title=Falha na compilação::${msg}"
+            exit 1
+          fi
 
       - name: Ativar aceleração (KVM)
         run: |
@@ -34,37 +46,43 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Abrir o app no celular virtual
+      - name: Rodar no celular virtual
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
+          profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb logcat -c
-            adb shell am start -W -n com.financas.app/.MainActivity
-            sleep 15
-            adb shell monkey -p com.financas.app --pct-syskeys 0 --throttle 400 -s 42 300 > monkey.txt 2>&1 || true
-            sleep 5
-            adb logcat -d -b crash > crash.txt || true
-            adb logcat -d -s AndroidRuntime:E > runtime.txt || true
+          script: bash .github/emulador.sh
+
+      - name: Publicar prints das telas
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -d prints ] || exit 0
+          cd prints
+          git init -q && git checkout -q -b prints
+          git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Prints ${{ github.ref_name }} #${{ github.run_number }}"
+          git push -qf "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" prints
 
       - name: Resultado
         if: always()
         run: |
-          cat crash.txt runtime.txt 2>/dev/null | grep -v '^-----' | head -60 > erro.txt || true
+          cat crash.txt runtime.txt notif_fail.txt 2>/dev/null | grep -v '^-----' | head -60 > erro.txt || true
           if [ -s erro.txt ]; then
             msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' erro.txt)
-            echo "::error title=App fechou::${msg}"
+            echo "::error title=Problema no teste::${msg}"
             exit 1
           fi
-          echo "::notice title=OK::O app abriu e passou pelo teste de toques sem fechar."
+          echo "::notice title=OK::O app abriu, perguntou a categoria da compra simulada e passou pelo teste de toques sem fechar."
 
   build:
+    name: Publicar versão
     needs: emulador
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -83,18 +101,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: SDK do Android (já vem no servidor)
+      - name: SDK do Android
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
-
-      - name: Testes do leitor de notificações
-        run: |
-          chmod +x gradlew
-          ./gradlew test --no-daemon
 
       - name: Gerar APK assinado
         env:
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
+          chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk MinhasFinancas.apk
 

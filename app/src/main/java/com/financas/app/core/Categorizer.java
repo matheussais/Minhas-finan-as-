@@ -21,6 +21,8 @@ public final class Categorizer {
     public static final String TRANSFERENCIAS = "Pix e transferências";
     public static final String ENTRADAS = "Entradas";
     public static final String OUTROS = "Outros";
+    /** Posição de "Outros" na lista (as categorias criadas por você ficam logo antes). */
+    public static final int OUTROS_SORT = 90;
 
     /** Categorias de gasto, na ordem em que aparecem no app. */
     public static final String[] EXPENSE_CATEGORIES = {

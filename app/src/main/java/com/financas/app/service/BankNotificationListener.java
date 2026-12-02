@@ -12,10 +12,12 @@ import android.service.notification.StatusBarNotification;
 import com.financas.app.core.Categorizer;
 import com.financas.app.core.NotificationParser;
 import com.financas.app.core.ParsedTransaction;
+import com.financas.app.core.TextUtil;
 import com.financas.app.data.Db;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -48,8 +50,16 @@ public class BankNotificationListener extends NotificationListenerService {
 
     public static boolean isBank(String pkg) {
         if (BANK_PACKAGES.contains(pkg)) return true;
+        if (debugBuild && "com.android.shell".equals(pkg)) return true; // só no APK de teste
         String p = pkg.toLowerCase();
         return p.contains("bank") || p.contains("banco");
+    }
+
+    private static boolean debugBuild;
+
+    @Override
+    public void onListenerConnected() {
+        debugBuild = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     @Override
@@ -96,17 +106,26 @@ public class BankNotificationListener extends NotificationListenerService {
         ParsedTransaction p = NotificationParser.parse(title, text);
         if (p == null) return false;
         Db db = Db.get(ctx);
+        Map<String, String> rules = db.rules();
         Db.Tx t = new Db.Tx();
         t.ts = ts;
         t.amount = p.amountCents;
         t.income = p.income;
         t.type = p.type;
         t.merchant = p.merchant;
-        t.category = Categorizer.categorize(p, db.rules());
+        t.category = Categorizer.categorize(p, rules);
+        if (!t.income && !categoryExists(db, t.category)) t.category = Categorizer.OUTROS;
         t.source = source;
         t.raw = (title + " — " + text).trim();
-        db.insertTx(t);
+        boolean learned = rules.containsKey(TextUtil.merchantKey(t.merchant));
+        t.confirmed = !AskCategory.shouldAsk(ctx, t, learned);
+        if (db.insertTx(t) && !t.confirmed) AskCategory.notify(ctx, t);
         return true;
+    }
+
+    private static boolean categoryExists(Db db, String name) {
+        for (Db.Category k : db.categories()) if (k.name.equalsIgnoreCase(name)) return true;
+        return false;
     }
 
     private static boolean looksLikeMoney(String s) {

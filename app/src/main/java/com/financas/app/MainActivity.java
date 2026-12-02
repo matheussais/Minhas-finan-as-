@@ -6,25 +6,30 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.os.Build;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -34,12 +39,14 @@ import com.financas.app.core.NotificationParser;
 import com.financas.app.core.ParsedTransaction;
 import com.financas.app.core.TextUtil;
 import com.financas.app.data.Db;
+import com.financas.app.service.AskCategory;
 import com.financas.app.service.BankNotificationListener;
+import com.financas.app.ui.DonutChart;
+import com.financas.app.ui.SplitBar;
 import com.financas.app.update.Updater;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -49,29 +56,44 @@ import java.util.Map;
 
 public class MainActivity extends Activity {
 
-    private static final int BG = Color.parseColor("#F3F5F7");
-    private static final int CARD = Color.WHITE;
-    private static final int PRIMARY = Color.parseColor("#14805E");
-    private static final int TEXT = Color.parseColor("#1F2933");
-    private static final int MUTED = Color.parseColor("#6B7785");
-    private static final int RED = Color.parseColor("#C94141");
-    private static final int GREEN = Color.parseColor("#17935A");
+    // ---------- Paleta ----------
+    static final int BG = 0xFFF4F6F9;
+    static final int SURFACE = 0xFFFFFFFF;
+    static final int PRIMARY = 0xFF0F7A5A;
+    static final int PRIMARY_DARK = 0xFF0A5641;
+    static final int PRIMARY_SOFT = 0xFFE3F3EC;
+    static final int TEXT = 0xFF0F172A;
+    static final int MUTED = 0xFF64748B;
+    static final int LINE = 0xFFEDF1F5;
+    static final int RED = 0xFFDC2626;
+    static final int GREEN = 0xFF16A34A;
+    static final int FIXED_COLOR = 0xFF6366F1;
+    static final int VARIABLE_COLOR = 0xFFF59E0B;
+    static final int AMBER_BG = 0xFFFFF4DE;
+    static final int AMBER_TEXT = 0xFF92400E;
     private static final Locale BR = new Locale("pt", "BR");
 
     private static final String[] TABS = {"Resumo", "Lançamentos", "Fixos", "Ajustes"};
-    private static final int[] CAT_COLORS = {
-            Color.parseColor("#14805E"), Color.parseColor("#E07B39"), Color.parseColor("#3A6FD8"),
-            Color.parseColor("#8E5AC8"), Color.parseColor("#D64C7F"), Color.parseColor("#C9A227"),
-            Color.parseColor("#2BA3B5"), Color.parseColor("#7A8B99"), Color.parseColor("#5C6BC0"),
-            Color.parseColor("#9E9E9E")};
+    private static final int[] TAB_ICONS = {R.drawable.ic_nav_resumo, R.drawable.ic_nav_lancamentos,
+            R.drawable.ic_nav_fixos, R.drawable.ic_nav_ajustes};
+    private static final String[] EMOJIS = {"🏷️", "🛒", "🍔", "🚗", "🏠", "💊", "🛍️", "🎬", "🎓", "💸", "📦",
+            "🐶", "🎮", "💼", "🏋️", "✈️", "🎁", "👶", "💄", "🔧", "📱", "🍺", "☕", "🧾", "⛽", "💡", "🏦", "❤️"};
 
     private Db db;
     private int tab = 0;
+    private String drillCategory; // categoria aberta no Resumo (null = visão geral)
     private final Calendar month = Calendar.getInstance();
     private LinearLayout content;
-    private LinearLayout tabBar;
+    private ScrollView scroll;
+    private LinearLayout nav;
+    private View fab;
     private Updater.Release pendingUpdate;
     private boolean checkingUpdate;
+    private boolean classifying;
+
+    // =====================================================================
+    // Ciclo de vida
+    // =====================================================================
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,37 +101,29 @@ public class MainActivity extends Activity {
         db = Db.get(this);
         month.set(Calendar.DAY_OF_MONTH, 1);
         clearTime(month);
-        getWindow().setStatusBarColor(PRIMARY);
+        setupWindow();
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         root.setFitsSystemWindows(true);
 
-        TextView header = text("Minhas Finanças", 20, Color.WHITE, true);
-        header.setBackgroundColor(PRIMARY);
-        header.setPadding(dp(16), dp(14), dp(16), dp(14));
-        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
-
-        ScrollView scroll = new ScrollView(this);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(12), dp(12), dp(12), dp(24));
+        content.setPadding(dp(16), dp(8), dp(16), dp(96));
         scroll.addView(content, new ViewGroup.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        nav = buildNav();
+        column.addView(nav, new LinearLayout.LayoutParams(-1, dp(68)));
+        root.addView(column, new FrameLayout.LayoutParams(-1, -1));
 
-        tabBar = new LinearLayout(this);
-        tabBar.setBackgroundColor(CARD);
-        tabBar.setElevation(dp(8));
-        for (int i = 0; i < TABS.length; i++) {
-            final int idx = i;
-            TextView t = text(TABS[i], 14, MUTED, false);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(0, dp(14), 0, dp(14));
-            t.setOnClickListener(v -> { tab = idx; render(); });
-            tabBar.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        root.addView(tabBar, new LinearLayout.LayoutParams(-1, -2));
+        fab = buildFab();
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.BOTTOM | Gravity.END);
+        flp.setMargins(0, 0, dp(18), dp(84));
+        root.addView(fab, flp);
         setContentView(root);
 
         if (Build.VERSION.SDK_INT >= 33
@@ -117,14 +131,14 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         }
         Updater.schedule(this);
-        handleUpdateIntent(getIntent());
+        handleIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleUpdateIntent(intent);
+        handleIntent(intent);
     }
 
     @Override
@@ -134,30 +148,148 @@ public class MainActivity extends Activity {
         checkUpdateInBackground(false);
     }
 
-    private void render() {
-        for (int i = 0; i < tabBar.getChildCount(); i++) {
-            TextView t = (TextView) tabBar.getChildAt(i);
-            t.setTextColor(i == tab ? PRIMARY : MUTED);
-            t.setTypeface(null, i == tab ? Typeface.BOLD : Typeface.NORMAL);
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (tab == 0 && drillCategory != null) {
+            drillCategory = null;
+            render();
+        } else if (tab != 0) {
+            tab = 0;
+            render();
+        } else {
+            super.onBackPressed();
         }
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra(Updater.EXTRA_UPDATE, false)) {
+            intent.removeExtra(Updater.EXTRA_UPDATE);
+            openUpdateFromNotification();
+        }
+        long pick = intent.getLongExtra(AskCategory.EXTRA_PICK_TX, -1);
+        if (pick > 0) {
+            intent.removeExtra(AskCategory.EXTRA_PICK_TX);
+            AskCategory.cancel(this, pick);
+            Db.Tx t = db.getTx(pick);
+            if (t != null) content.post(() -> pickCategoryFor(t, null));
+        }
+        // Atalhos usados só pelo teste automático (APK de teste).
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            if (intent.getBooleanExtra("demo", false)) DemoData.seed(db);
+            if (intent.hasExtra("tab")) tab = intent.getIntExtra("tab", 0);
+            if (intent.hasExtra("cat")) drillCategory = intent.getStringExtra("cat");
+            if (intent.getBooleanExtra("pick_first", false)) content.post(this::classifyPending);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void setupWindow() {
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(SURFACE);
+        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
+
+    // =====================================================================
+    // Navegação
+    // =====================================================================
+
+    private LinearLayout buildNav() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackgroundColor(SURFACE);
+        bar.setElevation(dp(12));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < TABS.length; i++) {
+            final int idx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setBackground(ripple(0, 0));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(TAB_ICONS[i]);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(56), dp(30));
+            icon.setPadding(dp(16), dp(4), dp(16), dp(4));
+            item.addView(icon, ilp);
+            TextView label = text(TABS[i], 11, MUTED, false);
+            label.setPadding(0, dp(2), 0, 0);
+            item.addView(label);
+            item.setOnClickListener(v -> {
+                if (tab == idx && idx == 0) drillCategory = null;
+                tab = idx;
+                scroll.scrollTo(0, 0);
+                render();
+            });
+            bar.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        return bar;
+    }
+
+    private void updateNav() {
+        for (int i = 0; i < nav.getChildCount(); i++) {
+            LinearLayout item = (LinearLayout) nav.getChildAt(i);
+            ImageView icon = (ImageView) item.getChildAt(0);
+            TextView label = (TextView) item.getChildAt(1);
+            boolean on = i == tab;
+            icon.setImageTintList(ColorStateList.valueOf(on ? PRIMARY : MUTED));
+            icon.setBackground(on ? round(PRIMARY_SOFT, 15) : null);
+            label.setTextColor(on ? PRIMARY : MUTED);
+            label.setTypeface(Typeface.create("sans-serif-medium", on ? Typeface.BOLD : Typeface.NORMAL));
+        }
+    }
+
+    private View buildFab() {
+        ImageView f = new ImageView(this);
+        f.setImageResource(R.drawable.ic_add);
+        f.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        f.setScaleType(ImageView.ScaleType.CENTER);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF14A375, PRIMARY_DARK});
+        g.setShape(GradientDrawable.OVAL);
+        f.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), g, null));
+        f.setElevation(dp(8));
+        f.setContentDescription("Adicionar");
+        f.setOnClickListener(v -> {
+            if (tab == 2) fixedDialog(null);
+            else addTxDialog();
+        });
+        return f;
+    }
+
+    private void render() {
+        updateNav();
         content.removeAllViews();
-        if (pendingUpdate != null) content.addView(updateBanner());
-        if (!listenerEnabled() && tab != 3) content.addView(permissionBanner());
+        fab.setVisibility(tab == 3 ? View.GONE : View.VISIBLE);
         switch (tab) {
-            case 0: renderSummary(); break;
+            case 0:
+                if (drillCategory != null) renderCategoryDetail(drillCategory);
+                else renderSummary();
+                break;
             case 1: renderTransactions(); break;
             case 2: renderFixed(); break;
             default: renderSettings(); break;
         }
     }
 
-    // ================= Resumo =================
+    /** Avisos que aparecem no topo (atualização, permissão, lançamentos a classificar). */
+    private void addTopNotices() {
+        if (pendingUpdate != null) content.addView(updateBanner());
+        if (!listenerEnabled()) content.addView(permissionBanner());
+        int pending = db.pendingTx().size();
+        if (pending > 0) content.addView(pendingBanner(pending));
+    }
+
+    // =====================================================================
+    // Resumo
+    // =====================================================================
 
     private void renderSummary() {
-        content.addView(monthNav());
+        content.addView(pageHeader("Resumo", "Seu dinheiro no mês"));
+        addTopNotices();
+
         List<Db.Tx> txs = db.listTx(monthStart(), monthEnd());
         List<Db.Fixed> fixed = db.listFixed();
-
         long income = 0, variable = 0, fixedTotal = 0;
         Map<String, Long> byCat = new LinkedHashMap<>();
         for (Db.Tx t : txs) {
@@ -165,75 +297,241 @@ public class MainActivity extends Activity {
             variable += t.amount;
             add(byCat, t.category, t.amount);
         }
-        for (Db.Fixed f : fixed) {
-            fixedTotal += f.amount;
-            add(byCat, f.category, f.amount);
-        }
+        for (Db.Fixed f : fixed) fixedTotal += f.amount;
         long spent = variable + fixedTotal;
         long balance = income - spent;
 
-        LinearLayout c = card();
-        c.addView(text("Saldo do mês", 14, MUTED, false));
-        c.addView(text(TextUtil.money(balance), 30, balance >= 0 ? GREEN : RED, true));
-        c.addView(space(8));
-        c.addView(kv("Entradas", TextUtil.money(income), GREEN));
-        c.addView(kv("Gastos do dia a dia", TextUtil.money(variable), RED));
-        c.addView(kv("Custos fixos", TextUtil.money(fixedTotal), RED));
-        c.addView(kv("Total de gastos", TextUtil.money(spent), TEXT));
-        content.addView(c);
+        // Cartão principal
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF0B5E46, 0xFF13956D});
+        g.setCornerRadius(dp(26));
+        hero.setBackground(g);
+        hero.setElevation(dp(6));
+        hero.setPadding(dp(20), dp(12), dp(20), dp(20));
+        hero.addView(monthNav(Color.WHITE));
+        hero.addView(text("Saldo do mês", 14, 0xCCFFFFFF, false));
+        TextView bal = text(TextUtil.money(balance), 34, Color.WHITE, true);
+        bal.setPadding(0, dp(2), 0, dp(16));
+        hero.addView(bal);
+        LinearLayout stats = new LinearLayout(this);
+        stats.addView(heroStat("Entradas", income, "↑"), new LinearLayout.LayoutParams(0, -2, 1));
+        stats.addView(heroStat("Variáveis", variable, "↓"), new LinearLayout.LayoutParams(0, -2, 1));
+        stats.addView(heroStat("Fixos", fixedTotal, "↻"), new LinearLayout.LayoutParams(0, -2, 1));
+        hero.addView(stats);
+        content.addView(hero, cardParams());
 
-        LinearLayout cats = card();
-        cats.addView(text("Gastos por categoria", 16, TEXT, true));
-        cats.addView(space(6));
+        // Fixos x variáveis
+        LinearLayout split = card();
+        split.addView(cardTitle("Fixos x variáveis", spent > 0 ? "Total gasto: " + TextUtil.money(spent) : null));
+        SplitBar bar = new SplitBar(this);
+        bar.setData(new float[]{fixedTotal, variable}, new int[]{FIXED_COLOR, VARIABLE_COLOR});
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(14);
+        blp.bottomMargin = dp(12);
+        split.addView(bar, blp);
+        split.addView(legendRow(FIXED_COLOR, "Custos fixos", fixedTotal, spent));
+        split.addView(legendRow(VARIABLE_COLOR, "Gastos variáveis", variable, spent));
+        content.addView(split);
+
+        // Pizza dos variáveis
+        LinearLayout pie = card();
+        pie.addView(cardTitle("Gastos variáveis", "Toque numa categoria para ver os gastos"));
         if (byCat.isEmpty()) {
-            cats.addView(text("Nenhum gasto neste mês ainda. Quando chegar uma notificação de compra ou Pix, ela aparece aqui.", 14, MUTED, false));
+            pie.addView(emptyState("🧾", "Nenhum gasto variável neste mês",
+                    "Quando chegar uma compra ou Pix, ela aparece aqui."));
         } else {
             List<Map.Entry<String, Long>> list = new ArrayList<>(byCat.entrySet());
             list.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
-            for (Map.Entry<String, Long> e : list) {
-                int pct = spent > 0 ? (int) Math.round(e.getValue() * 100.0 / spent) : 0;
-                cats.addView(categoryBar(e.getKey(), e.getValue(), pct, colorFor(e.getKey())));
+            float[] vals = new float[list.size()];
+            int[] cols = new int[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                vals[i] = list.get(i).getValue();
+                cols[i] = db.category(list.get(i).getKey()).color;
+            }
+            DonutChart chart = new DonutChart(this);
+            chart.setData(vals, cols, TextUtil.money(variable), "em " + list.size() + (list.size() == 1 ? " categoria" : " categorias"));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+            clp.topMargin = dp(12);
+            clp.bottomMargin = dp(8);
+            pie.addView(chart, clp);
+            for (int i = 0; i < list.size(); i++) {
+                Map.Entry<String, Long> e = list.get(i);
+                final int idx = i;
+                View row = categoryRow(db.category(e.getKey()), e.getValue(), variable);
+                row.setOnClickListener(v -> { drillCategory = e.getKey(); scroll.scrollTo(0, 0); render(); });
+                row.setOnTouchListener((v, ev) -> { chart.highlight(idx); return false; });
+                pie.addView(row);
             }
         }
-        content.addView(cats);
+        content.addView(pie);
+
+        // Custos fixos
+        LinearLayout fx = card();
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(cardTitle("Custos fixos", fixed.isEmpty() ? null : TextUtil.money(fixedTotal) + " por mês"),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        TextView manage = text("Gerenciar", 14, PRIMARY, true);
+        manage.setPadding(dp(10), dp(8), 0, dp(8));
+        manage.setOnClickListener(v -> { tab = 2; render(); });
+        head.addView(manage);
+        fx.addView(head);
+        if (fixed.isEmpty()) {
+            fx.addView(emptyState("📅", "Nenhum custo fixo", "Cadastre aluguel, internet, luz, assinaturas…"));
+        } else {
+            for (Db.Fixed f : fixed) fx.addView(fixedRow(f));
+        }
+        content.addView(fx);
     }
 
-    private View categoryBar(String name, long value, int pct, int color) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(8), 0, dp(4));
-        LinearLayout line = new LinearLayout(this);
-        TextView n = text(name, 15, TEXT, false);
-        line.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
-        line.addView(text(TextUtil.money(value) + "  ·  " + pct + "%", 14, MUTED, false));
-        box.addView(line);
+    private View heroStat(String label, long value, String arrow) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.addView(text(arrow + " " + label, 12, 0xBFFFFFFF, false));
+        TextView v = text(TextUtil.money(value), 14, Color.WHITE, true);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        l.addView(v);
+        return l;
+    }
 
+    private View legendRow(int color, String label, long value, long total) {
+        LinearLayout l = new LinearLayout(this);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setPadding(0, dp(4), 0, dp(4));
+        View dot = new View(this);
+        dot.setBackground(round(color, 6));
+        LinearLayout.LayoutParams d = new LinearLayout.LayoutParams(dp(12), dp(12));
+        d.rightMargin = dp(10);
+        l.addView(dot, d);
+        l.addView(text(label, 14, TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
+        int pct = total > 0 ? (int) Math.round(value * 100.0 / total) : 0;
+        l.addView(text(TextUtil.money(value), 14, TEXT, true));
+        TextView p = text(pct + "%", 13, MUTED, false);
+        p.setGravity(Gravity.END);
+        l.addView(p, new LinearLayout.LayoutParams(dp(48), -2));
+        return l;
+    }
+
+    private View categoryRow(Db.Category c, long value, long total) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(10), dp(4), dp(10));
+        row.setBackground(ripple(SURFACE, 12));
+        row.addView(emojiBadge(c), badgeParams());
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout top = new LinearLayout(this);
+        top.addView(text(c.name, 15, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(text(TextUtil.money(value), 15, TEXT, true));
+        col.addView(top);
+        int pct = total > 0 ? (int) Math.round(value * 100.0 / total) : 0;
+        LinearLayout barRow = new LinearLayout(this);
+        barRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout track = new LinearLayout(this);
-        track.setBackground(round(Color.parseColor("#E6EAEE"), 6));
+        track.setBackground(round(LINE, 4));
         View fill = new View(this);
-        fill.setBackground(round(color, 6));
-        track.addView(fill, new LinearLayout.LayoutParams(0, dp(8), Math.max(pct, 1)));
-        View rest = new View(this);
-        track.addView(rest, new LinearLayout.LayoutParams(0, dp(8), Math.max(100 - pct, 0)));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(8));
-        lp.topMargin = dp(4);
-        box.addView(track, lp);
-        return box;
+        fill.setBackground(round(c.color, 4));
+        track.addView(fill, new LinearLayout.LayoutParams(0, dp(6), Math.max(pct, 2)));
+        track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(6), Math.max(100 - pct, 0)));
+        barRow.addView(track, new LinearLayout.LayoutParams(0, dp(6), 1));
+        TextView p = text(pct + "%", 12, MUTED, false);
+        p.setGravity(Gravity.END);
+        barRow.addView(p, new LinearLayout.LayoutParams(dp(42), -2));
+        LinearLayout.LayoutParams brp = new LinearLayout.LayoutParams(-1, -2);
+        brp.topMargin = dp(6);
+        col.addView(barRow, brp);
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView chev = text("›", 22, 0xFFB0BAC6, false);
+        chev.setPadding(dp(10), 0, 0, 0);
+        row.addView(chev);
+        return row;
     }
 
-    // ================= Lançamentos =================
+    // ---------- Detalhe de uma categoria ----------
+
+    private void renderCategoryDetail(String name) {
+        Db.Category c = db.category(name);
+        TextView back = text("‹  Resumo", 15, PRIMARY, true);
+        back.setPadding(dp(4), dp(14), dp(16), dp(10));
+        back.setOnClickListener(v -> { drillCategory = null; render(); });
+        content.addView(back);
+
+        List<Db.Tx> txs = new ArrayList<>();
+        long total = 0;
+        for (Db.Tx t : db.listTx(monthStart(), monthEnd())) {
+            if (!t.income && name.equalsIgnoreCase(t.category)) { txs.add(t); total += t.amount; }
+        }
+        List<Db.Fixed> fixed = new ArrayList<>();
+        long fixedTotal = 0;
+        for (Db.Fixed f : db.listFixed()) {
+            if (name.equalsIgnoreCase(f.category)) { fixed.add(f); fixedTotal += f.amount; }
+        }
+
+        LinearLayout hero = card();
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView em = text(c.emoji, 30, TEXT, false);
+        em.setGravity(Gravity.CENTER);
+        em.setBackground(round(withAlpha(c.color, 0x26), 32));
+        hero.addView(em, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        TextView nm = text(c.name, 22, TEXT, true);
+        nm.setPadding(0, dp(10), 0, 0);
+        hero.addView(nm);
+        hero.addView(monthNav(TEXT));
+        hero.addView(text(TextUtil.money(total), 30, c.color, true));
+        hero.addView(text(txs.size() + (txs.size() == 1 ? " gasto variável" : " gastos variáveis")
+                + (fixed.isEmpty() ? "" : " · " + TextUtil.money(fixedTotal) + " em fixos"), 13, MUTED, false));
+        content.addView(hero);
+
+        LinearLayout list = card();
+        list.addView(cardTitle("Gastos variáveis", null));
+        if (txs.isEmpty()) {
+            list.addView(emptyState(c.emoji, "Nada nesta categoria neste mês", "Use ‹ › para ver outros meses."));
+        } else {
+            SimpleDateFormat f = new SimpleDateFormat("dd/MM · HH:mm", BR);
+            for (Db.Tx t : txs) list.addView(txRow(t, f.format(new Date(t.ts))));
+        }
+        content.addView(list);
+
+        if (!fixed.isEmpty()) {
+            LinearLayout fx = card();
+            fx.addView(cardTitle("Custos fixos desta categoria", null));
+            for (Db.Fixed fi : fixed) fx.addView(fixedRow(fi));
+            content.addView(fx);
+        }
+    }
+
+    // =====================================================================
+    // Lançamentos
+    // =====================================================================
 
     private void renderTransactions() {
-        content.addView(monthNav());
-        content.addView(button("+ Adicionar lançamento", v -> addTxDialog()));
+        content.addView(pageHeader("Lançamentos", null));
+        addTopNotices();
+        LinearLayout navCard = card();
+        navCard.setPadding(dp(8), dp(4), dp(8), dp(4));
+        navCard.addView(monthNav(TEXT));
+        content.addView(navCard);
+
         List<Db.Tx> txs = db.listTx(monthStart(), monthEnd());
+        long in = 0, out = 0;
+        for (Db.Tx t : txs) { if (t.income) in += t.amount; else out += t.amount; }
+        LinearLayout chips = new LinearLayout(this);
+        chips.addView(statChip("Entradas", "+ " + TextUtil.money(in), GREEN), new LinearLayout.LayoutParams(0, -2, 1));
+        View sp = new View(this);
+        chips.addView(sp, new LinearLayout.LayoutParams(dp(10), 1));
+        chips.addView(statChip("Saídas", "- " + TextUtil.money(out), RED), new LinearLayout.LayoutParams(0, -2, 1));
+        content.addView(chips, cardParams());
+
         if (txs.isEmpty()) {
             LinearLayout c = card();
-            c.addView(text("Nenhum lançamento neste mês.", 14, MUTED, false));
+            c.addView(emptyState("💳", "Nenhum lançamento neste mês", "Toque em + para adicionar um manualmente."));
             content.addView(c);
             return;
         }
-        SimpleDateFormat dayFmt = new SimpleDateFormat("EEEE, dd/MM", BR);
+        SimpleDateFormat dayFmt = new SimpleDateFormat("EEEE, dd 'de' MMMM", BR);
         SimpleDateFormat hourFmt = new SimpleDateFormat("HH:mm", BR);
         String lastDay = "";
         LinearLayout c = null;
@@ -242,59 +540,79 @@ public class MainActivity extends Activity {
             if (!day.equals(lastDay)) {
                 lastDay = day;
                 TextView h = text(cap(day), 13, MUTED, true);
-                h.setPadding(dp(4), dp(10), 0, dp(4));
+                h.setPadding(dp(6), dp(8), 0, dp(8));
                 content.addView(h);
                 c = card();
+                c.setPadding(dp(10), dp(4), dp(10), dp(4));
                 content.addView(c);
             }
-            c.addView(txRow(t, hourFmt));
+            c.addView(txRow(t, hourFmt.format(new Date(t.ts))));
         }
     }
 
-    private View txRow(Db.Tx t, SimpleDateFormat hourFmt) {
+    private View statChip(String label, String value, int color) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setBackground(round(SURFACE, 18));
+        l.setElevation(dp(1));
+        l.setPadding(dp(16), dp(12), dp(16), dp(12));
+        l.addView(text(label, 12, MUTED, false));
+        TextView v = text(value, 16, color, true);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        l.addView(v);
+        return l;
+    }
+
+    private View txRow(Db.Tx t, String when) {
+        Db.Category c = db.category(t.category);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(8), 0, dp(8));
-
-        View dot = new View(this);
-        dot.setBackground(round(t.income ? GREEN : colorFor(t.category), 20));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(10), dp(10));
-        dlp.rightMargin = dp(10);
-        row.addView(dot, dlp);
+        row.setPadding(dp(6), dp(10), dp(6), dp(10));
+        row.setBackground(ripple(SURFACE, 12));
+        row.addView(emojiBadge(c), badgeParams());
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(text(t.title(), 15, TEXT, true));
-        String sub = t.category + " · " + t.type + " · " + hourFmt.format(new Date(t.ts));
-        if (t.source != null && !t.source.isEmpty()) sub += " · " + t.source;
-        col.addView(text(sub, 12, MUTED, false));
+        TextView title = text(t.title(), 15, TEXT, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(title);
+        if (!t.confirmed) {
+            TextView tag = text("Escolher categoria", 12, AMBER_TEXT, true);
+            tag.setBackground(round(AMBER_BG, 8));
+            tag.setPadding(dp(8), dp(2), dp(8), dp(2));
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2);
+            tl.topMargin = dp(3);
+            col.addView(tag, tl);
+        } else {
+            String sub = c.name + " · " + t.type + " · " + when;
+            TextView s = text(sub, 12, MUTED, false);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(s);
+        }
         row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
-
-        row.addView(text((t.income ? "+ " : "- ") + TextUtil.money(t.amount), 15, t.income ? GREEN : RED, true));
-        row.setOnClickListener(v -> txOptions(t));
+        TextView amt = text((t.income ? "+ " : "- ") + TextUtil.money(t.amount), 15, t.income ? GREEN : TEXT, true);
+        amt.setPadding(dp(8), 0, 0, 0);
+        row.addView(amt);
+        row.setOnClickListener(v -> {
+            if (!t.confirmed) pickCategoryFor(t, null);
+            else txOptions(t);
+        });
         return row;
     }
 
     private void txOptions(Db.Tx t) {
         String[] opts = {"Mudar categoria", "Mudar descrição", "Ver notificação original", "Excluir"};
         new AlertDialog.Builder(this)
-                .setTitle(t.title() + " — " + TextUtil.money(t.amount))
+                .setTitle(t.title() + " · " + TextUtil.money(t.amount))
                 .setItems(opts, (d, which) -> {
-                    if (which == 0) pickCategory(t);
+                    if (which == 0) pickCategoryFor(t, null);
                     else if (which == 1) renameTx(t);
                     else if (which == 2) info("Notificação original", t.raw == null || t.raw.isEmpty() ? "(lançamento manual)" : t.raw);
                     else confirm("Excluir este lançamento?", () -> { db.deleteTx(t.id); render(); });
                 }).show();
-    }
-
-    private void pickCategory(Db.Tx t) {
-        String[] cats = t.income ? new String[]{Categorizer.ENTRADAS} : Categorizer.EXPENSE_CATEGORIES;
-        new AlertDialog.Builder(this).setTitle("Categoria").setItems(cats, (d, w) -> {
-            int n = db.changeCategory(t, cats[w]);
-            if (n > 1) toast("Atualizei " + n + " lançamentos de \"" + t.merchant + "\". Os próximos já vêm em " + cats[w] + ".");
-            else if (t.merchant != null && !t.merchant.isEmpty()) toast("Os próximos de \"" + t.merchant + "\" já vêm em " + cats[w] + ".");
-            render();
-        }).show();
     }
 
     private void renameTx(Db.Tx t) {
@@ -308,18 +626,22 @@ public class MainActivity extends Activity {
     private void addTxDialog() {
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
-        EditText value = input("Valor (ex.: 25,90)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        value.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,."));
-        value.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText value = moneyInput("Valor (ex.: 25,90)");
         EditText desc = input("Descrição (ex.: Mercado Simpatia)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         RadioGroup kind = new RadioGroup(this);
         kind.setOrientation(RadioGroup.HORIZONTAL);
         RadioButton out = new RadioButton(this); out.setText("Gasto"); out.setId(View.generateViewId());
         RadioButton in = new RadioButton(this); in.setText("Entrada"); in.setId(View.generateViewId());
         kind.addView(out); kind.addView(in); kind.check(out.getId());
-        Spinner cat = spinner(Categorizer.EXPENSE_CATEGORIES, Categorizer.OUTROS);
-        kind.setOnCheckedChangeListener((g, id) -> cat.setEnabled(id == out.getId()));
-        f.addView(value); f.addView(desc); f.addView(kind); f.addView(label("Categoria")); f.addView(cat);
+        final String[] chosen = {Categorizer.OUTROS};
+        TextView catField = categoryField(chosen[0]);
+        catField.setOnClickListener(v -> showCategoryPicker("Categoria", null, chosen[0], name -> {
+            chosen[0] = name;
+            Db.Category c = db.category(name);
+            catField.setText(c.emoji + "  " + c.name + "   ▾");
+        }, null));
+        kind.setOnCheckedChangeListener((g, id) -> catField.setVisibility(id == out.getId() ? View.VISIBLE : View.GONE));
+        f.addView(value); f.addView(desc); f.addView(kind); f.addView(label("Categoria")); f.addView(catField);
 
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Novo lançamento").setView(pad(f))
                 .setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
@@ -333,7 +655,7 @@ public class MainActivity extends Activity {
             t.type = "Manual";
             t.source = "";
             t.raw = "";
-            t.category = t.income ? Categorizer.ENTRADAS : (String) cat.getSelectedItem();
+            t.category = t.income ? Categorizer.ENTRADAS : chosen[0];
             t.ts = timestampForSelectedMonth();
             if (!db.insertTx(t)) toast("Já existe um lançamento igual agora há pouco.");
             dlg.dismiss();
@@ -342,61 +664,221 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    // ================= Custos fixos =================
+    // =====================================================================
+    // Escolha de categoria (pergunta ao chegar um lançamento + criar nova)
+    // =====================================================================
+
+    interface OnPick {
+        void picked(String category);
+    }
+
+    /** Pergunta a categoria de um lançamento; ao escolher, aprende para o estabelecimento. */
+    private void pickCategoryFor(Db.Tx t, Runnable after) {
+        if (t.income) {
+            toast("Entradas ficam sempre em \"" + Categorizer.ENTRADAS + "\".");
+            return;
+        }
+        String subtitle = TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " · " + t.merchant)
+                + "\n" + t.type + (t.source == null || t.source.isEmpty() ? "" : " · " + t.source);
+        showCategoryPicker("Qual categoria?", subtitle, t.category, name -> {
+            int n = db.changeCategory(t, name);
+            AskCategory.cancel(this, t.id);
+            if (n > 1) toast(n + " lançamentos de \"" + t.merchant + "\" foram para " + name + ".");
+            render();
+            if (after != null) after.run();
+        }, () -> {
+            classifying = false;
+            render();
+        });
+    }
+
+    /** Classifica, um por um, os lançamentos que estão esperando categoria. */
+    private void classifyPending() {
+        List<Db.Tx> pending = db.pendingTx();
+        if (pending.isEmpty()) {
+            if (classifying) toast("Tudo classificado ✓");
+            classifying = false;
+            return;
+        }
+        classifying = true;
+        pickCategoryFor(pending.get(0), this::classifyPending);
+    }
+
+    private void showCategoryPicker(String title, String subtitle, String suggested, OnPick onPick, Runnable onLater) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(8));
+        box.addView(text(title, 20, TEXT, true));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 14, MUTED, false);
+            s.setPadding(0, dp(4), 0, dp(8));
+            box.addView(s);
+        }
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(380)));
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box)
+                .setNegativeButton(onLater != null ? "Depois" : "Cancelar", (d, w) -> { if (onLater != null) onLater.run(); })
+                .setOnCancelListener(d -> { if (onLater != null) onLater.run(); })
+                .create();
+
+        List<Db.Category> cats = new ArrayList<>(db.categories());
+        // Sugestão primeiro
+        Db.Category sug = null;
+        for (Db.Category c : cats) if (c.name.equalsIgnoreCase(suggested)) sug = c;
+        if (sug != null) { cats.remove(sug); cats.add(0, sug); }
+        for (Db.Category c : cats) {
+            boolean isSug = c == sug;
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(8), dp(10), dp(8), dp(10));
+            row.setBackground(ripple(isSug ? PRIMARY_SOFT : SURFACE, 14));
+            row.addView(emojiBadge(c), badgeParams());
+            row.addView(text(c.name, 16, TEXT, isSug), new LinearLayout.LayoutParams(0, -2, 1));
+            if (isSug) row.addView(text("Sugestão", 12, PRIMARY, true));
+            row.setOnClickListener(v -> { dlg.dismiss(); onPick.picked(c.name); });
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
+            rp.bottomMargin = dp(4);
+            list.addView(row, rp);
+        }
+        TextView create = text("＋  Criar nova categoria", 16, PRIMARY, true);
+        create.setPadding(dp(14), dp(14), dp(8), dp(14));
+        create.setBackground(ripple(SURFACE, 14));
+        create.setOnClickListener(v -> { dlg.dismiss(); createCategoryDialog(onPick, onLater); });
+        list.addView(create);
+        dlg.show();
+    }
+
+    private void createCategoryDialog(OnPick onCreated, Runnable onCancel) {
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        EditText name = input("Nome (ex.: Pet, Trabalho, Viagem)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        f.addView(name);
+        f.addView(label("Ícone"));
+        final String[] emoji = {EMOJIS[0]};
+        f.addView(emojiChooser(emoji));
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Nova categoria").setView(pad(f))
+                .setPositiveButton("Criar", null)
+                .setNegativeButton("Cancelar", (d, w) -> { if (onCancel != null) onCancel.run(); })
+                .create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n = name.getText().toString().trim();
+            if (n.isEmpty()) { name.setError("Digite um nome"); return; }
+            if (n.equalsIgnoreCase(Categorizer.ENTRADAS)) { name.setError("Nome reservado"); return; }
+            Db.Category c = db.addCategory(cap(n));
+            db.setCategoryEmoji(c.name, emoji[0]);
+            dlg.dismiss();
+            onCreated.picked(c.name);
+        }));
+        dlg.show();
+    }
+
+    private View emojiChooser(String[] selected) {
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        List<TextView> items = new ArrayList<>();
+        for (String e : EMOJIS) {
+            TextView t = text(e, 22, TEXT, false);
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(round(e.equals(selected[0]) ? PRIMARY_SOFT : LINE, 22));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+            lp.rightMargin = dp(6);
+            items.add(t);
+            t.setOnClickListener(v -> {
+                selected[0] = e;
+                for (TextView o : items) o.setBackground(round(LINE, 22));
+                t.setBackground(round(PRIMARY_SOFT, 22));
+            });
+            row.addView(t, lp);
+        }
+        hs.addView(row);
+        return hs;
+    }
+
+    private TextView categoryField(String name) {
+        Db.Category c = db.category(name);
+        TextView t = text(c.emoji + "  " + c.name + "   ▾", 16, TEXT, false);
+        t.setBackground(round(LINE, 12));
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return t;
+    }
+
+    // =====================================================================
+    // Custos fixos
+    // =====================================================================
 
     private void renderFixed() {
-        content.addView(button("+ Adicionar custo fixo", v -> fixedDialog(null)));
+        content.addView(pageHeader("Custos fixos", "Entram em todos os meses do Resumo"));
         List<Db.Fixed> list = db.listFixed();
         long total = 0;
         for (Db.Fixed f : list) total += f.amount;
-        LinearLayout head = card();
-        head.addView(text("Total de custos fixos por mês", 14, MUTED, false));
-        head.addView(text(TextUtil.money(total), 26, RED, true));
-        head.addView(text("Entram em todos os meses do Resumo.", 12, MUTED, false));
-        content.addView(head);
 
-        if (list.isEmpty()) {
-            LinearLayout c = card();
-            c.addView(text("Cadastre aqui aluguel, internet, luz, academia, assinaturas…", 14, MUTED, false));
-            content.addView(c);
-            return;
-        }
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF4F46E5, 0xFF7C74F7});
+        g.setCornerRadius(dp(24));
+        head.setBackground(g);
+        head.setElevation(dp(4));
+        head.setPadding(dp(20), dp(18), dp(20), dp(18));
+        head.addView(text("Total por mês", 14, 0xCCFFFFFF, false));
+        head.addView(text(TextUtil.money(total), 30, Color.WHITE, true));
+        head.addView(text(list.size() + (list.size() == 1 ? " conta fixa" : " contas fixas"), 13, 0xCCFFFFFF, false));
+        content.addView(head, cardParams());
+
         LinearLayout c = card();
-        for (Db.Fixed f : list) {
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(10), 0, dp(10));
-            LinearLayout col = new LinearLayout(this);
-            col.setOrientation(LinearLayout.VERTICAL);
-            col.addView(text(f.name, 15, TEXT, true));
-            col.addView(text((f.dueDay > 0 ? "Vence dia " + f.dueDay + " · " : "") + f.category, 12, MUTED, false));
-            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(text(TextUtil.money(f.amount), 15, RED, true));
-            row.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(f.name)
-                    .setItems(new String[]{"Editar", "Excluir"}, (d, w) -> {
-                        if (w == 0) fixedDialog(f);
-                        else confirm("Excluir \"" + f.name + "\"?", () -> { db.deleteFixed(f.id); render(); });
-                    }).show());
-            c.addView(row);
+        if (list.isEmpty()) {
+            c.addView(emptyState("📅", "Nenhum custo fixo ainda", "Toque em + para cadastrar aluguel, internet, luz, academia, assinaturas…"));
+        } else {
+            for (Db.Fixed f : list) c.addView(fixedRow(f));
         }
         content.addView(c);
+    }
+
+    private View fixedRow(Db.Fixed f) {
+        Db.Category c = db.category(f.category);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(10), dp(4), dp(10));
+        row.setBackground(ripple(SURFACE, 12));
+        row.addView(emojiBadge(c), badgeParams());
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(f.name, 15, TEXT, true));
+        col.addView(text((f.dueDay > 0 ? "Vence dia " + f.dueDay + " · " : "") + c.name, 12, MUTED, false));
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(text(TextUtil.money(f.amount), 15, TEXT, true));
+        row.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(f.name)
+                .setItems(new String[]{"Editar", "Excluir"}, (d, w) -> {
+                    if (w == 0) fixedDialog(f);
+                    else confirm("Excluir \"" + f.name + "\"?", () -> { db.deleteFixed(f.id); render(); });
+                }).show());
+        return row;
     }
 
     private void fixedDialog(Db.Fixed existing) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         EditText name = input("Nome (ex.: Aluguel)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        EditText value = input("Valor por mês (ex.: 1200,00)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        value.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,."));
-        value.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText value = moneyInput("Valor por mês (ex.: 1200,00)");
         EditText day = input("Dia do vencimento (opcional)", InputType.TYPE_CLASS_NUMBER);
-        Spinner cat = spinner(Categorizer.EXPENSE_CATEGORIES, existing != null ? existing.category : Categorizer.CASA);
+        final String[] chosen = {existing != null && existing.category != null ? existing.category : Categorizer.CASA};
+        TextView catField = categoryField(chosen[0]);
+        catField.setOnClickListener(v -> showCategoryPicker("Categoria", null, chosen[0], n -> {
+            chosen[0] = n;
+            Db.Category c = db.category(n);
+            catField.setText(c.emoji + "  " + c.name + "   ▾");
+        }, null));
         if (existing != null) {
             name.setText(existing.name);
             value.setText(TextUtil.money(existing.amount).replace("R$ ", ""));
             if (existing.dueDay > 0) day.setText(String.valueOf(existing.dueDay));
         }
-        form.addView(name); form.addView(value); form.addView(day); form.addView(label("Categoria")); form.addView(cat);
+        form.addView(name); form.addView(value); form.addView(day); form.addView(label("Categoria")); form.addView(catField);
 
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle(existing == null ? "Novo custo fixo" : "Editar custo fixo")
                 .setView(pad(form)).setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
@@ -409,7 +891,7 @@ public class MainActivity extends Activity {
             try { d = Integer.parseInt(day.getText().toString().trim()); } catch (NumberFormatException ignored) {}
             if (d < 0 || d > 31) { day.setError("Dia entre 1 e 31"); return; }
             Db.Fixed f = existing != null ? existing : new Db.Fixed();
-            f.name = n; f.amount = cents; f.dueDay = d; f.category = (String) cat.getSelectedItem();
+            f.name = n; f.amount = cents; f.dueDay = d; f.category = chosen[0];
             db.saveFixed(f);
             dlg.dismiss();
             render();
@@ -417,19 +899,68 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    // ================= Ajustes =================
+    // =====================================================================
+    // Ajustes
+    // =====================================================================
 
     private void renderSettings() {
+        content.addView(pageHeader("Ajustes", null));
+        if (pendingUpdate != null) content.addView(updateBanner());
+
         boolean on = listenerEnabled();
         LinearLayout perm = card();
-        perm.addView(text("Leitura de notificações", 16, TEXT, true));
-        perm.addView(text(on ? "✅ Ativada. Compras e Pix dos bancos entram sozinhos."
-                : "⚠️ Desativada. Toque abaixo e ative \"Minhas Finanças\".", 14, on ? GREEN : RED, false));
-        perm.addView(space(6));
-        perm.addView(button(on ? "Abrir configuração" : "Ativar agora", v -> openListenerSettings()));
-        perm.addView(text("Se o Android mostrar \"Configuração restrita\": vá em Configurações › Apps › Minhas Finanças › ⋮ (canto de cima) › Permitir configurações restritas, e tente de novo.", 12, MUTED, false));
+        perm.addView(cardTitle("Leitura de notificações", null));
+        TextView st = text(on ? "● Ativada — compras e Pix entram sozinhos" : "● Desativada — toque abaixo para ativar", 14, on ? GREEN : RED, true);
+        st.setPadding(0, dp(6), 0, dp(10));
+        perm.addView(st);
+        perm.addView(button(on ? "Abrir configuração" : "Ativar agora", on ? 1 : 0, v -> openListenerSettings()));
+        perm.addView(note("Se o Android mostrar \"Configuração restrita\": Configurações › Apps › Minhas Finanças › ⋮ › Permitir configurações restritas."));
         content.addView(perm);
 
+        // Perguntar categoria
+        LinearLayout ask = card();
+        ask.addView(cardTitle("Perguntar a categoria", "Quando chegar uma compra ou Pix"));
+        RadioGroup rg = new RadioGroup(this);
+        String mode = AskCategory.mode(this);
+        String[][] opts = {
+                {AskCategory.ASK_NEW, "Só em estabelecimentos novos (recomendado)"},
+                {AskCategory.ASK_ALWAYS, "Sempre perguntar"},
+                {AskCategory.ASK_NEVER, "Nunca — usar a sugestão automática"}};
+        for (String[] o : opts) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(o[1]);
+            rb.setTextSize(15);
+            rb.setTextColor(TEXT);
+            rb.setButtonTintList(ColorStateList.valueOf(PRIMARY));
+            rb.setId(View.generateViewId());
+            rb.setPadding(dp(6), dp(8), 0, dp(8));
+            rg.addView(rb);
+            if (o[0].equals(mode)) rg.check(rb.getId());
+            rb.setOnClickListener(v -> AskCategory.setMode(this, o[0]));
+        }
+        ask.addView(rg);
+        content.addView(ask);
+
+        // Categorias
+        LinearLayout cats = card();
+        cats.addView(cardTitle("Categorias", "Toque para trocar o ícone ou excluir"));
+        for (Db.Category c : db.categories()) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(4), dp(8), dp(4), dp(8));
+            row.setBackground(ripple(SURFACE, 12));
+            row.addView(emojiBadge(c), badgeParams());
+            row.addView(text(c.name, 15, TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
+            row.setOnClickListener(v -> categoryOptions(c));
+            cats.addView(row);
+        }
+        TextView add = text("＋  Nova categoria", 15, PRIMARY, true);
+        add.setPadding(dp(8), dp(12), dp(8), dp(8));
+        add.setOnClickListener(v -> createCategoryDialog(n -> render(), null));
+        cats.addView(add);
+        content.addView(cats);
+
+        // Apps lidos
         SharedPreferences prefs = getSharedPreferences(BankNotificationListener.PREFS, MODE_PRIVATE);
         LinearLayout apps = card();
         Switch all = new Switch(this);
@@ -439,23 +970,24 @@ public class MainActivity extends Activity {
         all.setChecked(prefs.getBoolean(BankNotificationListener.PREF_ALL_APPS, false));
         all.setOnCheckedChangeListener((b, c) -> prefs.edit().putBoolean(BankNotificationListener.PREF_ALL_APPS, c).apply());
         apps.addView(all);
-        apps.addView(text("Desligado (recomendado): só apps de banco, carteiras e SMS. Ligue se algum banco seu não estiver sendo lido. WhatsApp, Instagram e similares nunca são lidos.", 12, MUTED, false));
+        apps.addView(note("Desligado (recomendado): só apps de banco, carteiras e SMS. WhatsApp, Instagram e similares nunca são lidos."));
         content.addView(apps);
 
+        // Testar texto
         LinearLayout test = card();
-        test.addView(text("Testar com um texto", 16, TEXT, true));
-        test.addView(text("Cole o texto de uma notificação para ver como o app entende.", 12, MUTED, false));
-        test.addView(space(6));
-        test.addView(button("Testar texto", v -> testDialog()));
+        test.addView(cardTitle("Testar com um texto", "Cole o texto de uma notificação para ver como o app entende"));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+        tp.topMargin = dp(10);
+        test.addView(button("Testar texto", 1, v -> testDialog()), tp);
         content.addView(test);
 
+        // Não reconhecidas
         List<String[]> unparsed = db.listUnparsed();
         LinearLayout un = card();
-        un.addView(text("Notificações de banco não reconhecidas", 16, TEXT, true));
+        un.addView(cardTitle("Notificações não reconhecidas", unparsed.isEmpty() ? null : "Toque para copiar e me mandar"));
         if (unparsed.isEmpty()) {
-            un.addView(text("Nenhuma. Se alguma compra não entrar, ela aparece aqui pra você me mandar o texto.", 12, MUTED, false));
+            un.addView(note("Nenhuma. Se alguma compra não entrar, ela aparece aqui."));
         } else {
-            un.addView(text("Toque para copiar o texto.", 12, MUTED, false));
             SimpleDateFormat fmt = new SimpleDateFormat("dd/MM HH:mm", BR);
             for (String[] u : unparsed) {
                 TextView tv = text(fmt.format(new Date(Long.parseLong(u[0]))) + " · " + u[1] + "\n" + u[2], 13, TEXT, false);
@@ -466,23 +998,41 @@ public class MainActivity extends Activity {
         }
         content.addView(un);
 
+        // Versão
         LinearLayout ver = card();
-        ver.addView(text("Versão do app: " + Updater.currentVersionName(this), 16, TEXT, true));
-        ver.addView(text(pendingUpdate != null ? "Tem versão nova: " + pendingUpdate.name
-                : "As atualizações chegam sozinhas por notificação.", 12, MUTED, false));
-        ver.addView(space(6));
-        ver.addView(button(pendingUpdate != null ? "Atualizar agora" : "Procurar atualização", v -> {
+        ver.addView(cardTitle("Versão " + Updater.currentVersionName(this),
+                pendingUpdate != null ? "Tem versão nova: " + pendingUpdate.name : "As atualizações chegam sozinhas por notificação"));
+        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-1, -2);
+        vp.topMargin = dp(10);
+        ver.addView(button(pendingUpdate != null ? "Atualizar agora" : "Procurar atualização", pendingUpdate != null ? 0 : 1, v -> {
             if (pendingUpdate != null) startUpdate(pendingUpdate);
             else checkUpdateInBackground(true);
-        }));
+        }), vp);
         content.addView(ver);
 
         LinearLayout danger = card();
-        danger.addView(text("Seus dados ficam só neste celular.", 12, MUTED, false));
-        TextView clear = button("Apagar todos os dados", v -> confirm("Apagar TODOS os lançamentos, custos fixos e categorias aprendidas?", () -> { db.clearAll(); render(); }));
-        clear.setBackground(round(RED, 10));
-        danger.addView(clear);
+        danger.addView(note("🔒 Seus dados ficam só neste celular, sem servidor e sem senha de banco."));
+        TextView clear = button("Apagar todos os dados", 2, v -> confirm(
+                "Apagar TODOS os lançamentos, custos fixos e categorias criadas?", () -> { db.clearAll(); render(); }));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+        cp.topMargin = dp(10);
+        danger.addView(clear, cp);
         content.addView(danger);
+    }
+
+    private void categoryOptions(Db.Category c) {
+        boolean canDelete = !Categorizer.OUTROS.equalsIgnoreCase(c.name);
+        String[] opts = canDelete ? new String[]{"Trocar ícone", "Excluir"} : new String[]{"Trocar ícone"};
+        new AlertDialog.Builder(this).setTitle(c.emoji + "  " + c.name).setItems(opts, (d, w) -> {
+            if (w == 0) {
+                final String[] e = {c.emoji};
+                new AlertDialog.Builder(this).setTitle("Ícone de " + c.name).setView(pad(emojiChooser(e)))
+                        .setPositiveButton("Salvar", (d2, w2) -> { db.setCategoryEmoji(c.name, e[0]); render(); })
+                        .setNegativeButton("Cancelar", null).show();
+            } else {
+                confirm("Excluir \"" + c.name + "\"? Os gastos dela vão para \"Outros\".", () -> { db.deleteCategory(c.name); render(); });
+            }
+        }).show();
     }
 
     private void testDialog() {
@@ -500,11 +1050,10 @@ public class MainActivity extends Activity {
                     String msg = (p.income ? "Entrada" : "Gasto") + ": " + TextUtil.money(p.amountCents)
                             + "\nTipo: " + p.type
                             + "\nEstabelecimento: " + (p.merchant.isEmpty() ? "(não identificado)" : p.merchant)
-                            + "\nCategoria: " + cat;
+                            + "\nSugestão de categoria: " + cat;
                     new AlertDialog.Builder(this).setTitle("Resultado").setMessage(msg)
                             .setPositiveButton("Salvar como lançamento", (d2, w2) -> {
                                 BankNotificationListener.save(this, "", s, "Teste", System.currentTimeMillis());
-                                toast("Salvo.");
                                 render();
                             })
                             .setNegativeButton("Fechar", null).show();
@@ -512,11 +1061,64 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancelar", null).show();
     }
 
-    // ================= Atualização =================
+    // =====================================================================
+    // Avisos
+    // =====================================================================
+
+    private View pendingBanner(int n) {
+        LinearLayout b = new LinearLayout(this);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        b.setBackground(round(AMBER_BG, 20));
+        b.setPadding(dp(16), dp(14), dp(12), dp(14));
+        TextView icon = text("🔔", 22, TEXT, false);
+        icon.setPadding(0, 0, dp(12), 0);
+        b.addView(icon);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(n == 1 ? "1 lançamento novo" : n + " lançamentos novos", 15, AMBER_TEXT, true));
+        col.addView(text("Escolha a categoria", 13, AMBER_TEXT, false));
+        b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView go = text("Classificar", 14, Color.WHITE, true);
+        go.setBackground(round(0xFFD97706, 14));
+        go.setPadding(dp(14), dp(9), dp(14), dp(9));
+        b.addView(go);
+        b.setOnClickListener(v -> classifyPending());
+        go.setOnClickListener(v -> classifyPending());
+        b.setLayoutParams(cardParams());
+        return b;
+    }
+
+    private View permissionBanner() {
+        LinearLayout b = card();
+        b.setBackground(round(0xFFFFEDED, 20));
+        b.setElevation(0);
+        b.addView(text("Ative a leitura de notificações", 15, 0xFF991B1B, true));
+        TextView t = text("Sem isso o app não consegue pegar suas compras e Pix automaticamente.", 13, 0xFF991B1B, false);
+        t.setPadding(0, dp(2), 0, dp(10));
+        b.addView(t);
+        b.addView(button("Ativar", 2, v -> openListenerSettings()));
+        return b;
+    }
+
+    private View updateBanner() {
+        LinearLayout b = card();
+        b.setBackground(round(PRIMARY_SOFT, 20));
+        b.setElevation(0);
+        b.addView(text("✨ Atualização disponível", 15, PRIMARY_DARK, true));
+        String notes = pendingUpdate.notes == null || pendingUpdate.notes.isEmpty() ? "" : "\n" + firstLine(pendingUpdate.notes);
+        TextView t = text(pendingUpdate.name + notes, 13, TEXT, false);
+        t.setPadding(0, dp(2), 0, dp(10));
+        b.addView(t);
+        b.addView(button("Atualizar", 0, v -> startUpdate(pendingUpdate)));
+        return b;
+    }
+
+    // =====================================================================
+    // Atualização
+    // =====================================================================
 
     private static final String PREF_LAST_CHECK = "last_update_check";
 
-    /** Confere no GitHub se há versão nova (no máximo a cada 3h, a não ser que seja manual). */
     private void checkUpdateInBackground(boolean manual) {
         if (checkingUpdate) return;
         SharedPreferences prefs = getSharedPreferences(BankNotificationListener.PREFS, MODE_PRIVATE);
@@ -532,14 +1134,12 @@ public class MainActivity extends Activity {
                 prefs.edit().putLong(PREF_LAST_CHECK, now).apply();
                 pendingUpdate = r;
                 if (manual && r == null) toast("Você já está na versão mais nova.");
-                render();
+                if (!classifying) render();
             });
         }).start();
     }
 
-    private void handleUpdateIntent(Intent intent) {
-        if (intent == null || !intent.getBooleanExtra(Updater.EXTRA_UPDATE, false)) return;
-        intent.removeExtra(Updater.EXTRA_UPDATE);
+    private void openUpdateFromNotification() {
         new Thread(() -> {
             Updater.Release r = Updater.checkForUpdate(this);
             runOnUiThread(() -> {
@@ -550,17 +1150,6 @@ public class MainActivity extends Activity {
                 startUpdate(r);
             });
         }).start();
-    }
-
-    private View updateBanner() {
-        LinearLayout b = card();
-        b.setBackground(round(Color.parseColor("#E3F4EC"), 14));
-        b.addView(text("Atualização disponível", 15, PRIMARY, true));
-        String notes = pendingUpdate.notes == null || pendingUpdate.notes.isEmpty() ? "" : "\n" + pendingUpdate.notes;
-        b.addView(text(pendingUpdate.name + notes, 13, TEXT, false));
-        b.addView(space(6));
-        b.addView(button("Atualizar", v -> startUpdate(pendingUpdate)));
-        return b;
     }
 
     private void startUpdate(Updater.Release r) {
@@ -595,7 +1184,9 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // ================= Permissão =================
+    // =====================================================================
+    // Permissão de notificações
+    // =====================================================================
 
     private boolean listenerEnabled() {
         String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
@@ -610,33 +1201,25 @@ public class MainActivity extends Activity {
         }
     }
 
-    private View permissionBanner() {
-        LinearLayout b = card();
-        b.setBackground(round(Color.parseColor("#FFF4E5"), 14));
-        b.addView(text("Ative a leitura de notificações", 15, Color.parseColor("#8A4B00"), true));
-        b.addView(text("Sem isso o app não consegue pegar suas compras e Pix automaticamente.", 13, Color.parseColor("#8A4B00"), false));
-        b.addView(space(6));
-        b.addView(button("Ativar", v -> openListenerSettings()));
-        return b;
-    }
+    // =====================================================================
+    // Mês
+    // =====================================================================
 
-    // ================= Mês =================
-
-    private View monthNav() {
+    private View monthNav(int color) {
         LinearLayout nav = new LinearLayout(this);
         nav.setGravity(Gravity.CENTER_VERTICAL);
-        nav.setPadding(0, 0, 0, dp(8));
-        TextView prev = text("‹", 28, PRIMARY, true);
-        prev.setPadding(dp(16), 0, dp(16), 0);
+        nav.setPadding(0, 0, 0, dp(6));
+        TextView prev = text("‹", 28, color, false);
+        prev.setGravity(Gravity.CENTER);
         prev.setOnClickListener(v -> { month.add(Calendar.MONTH, -1); render(); });
-        TextView next = text("›", 28, PRIMARY, true);
-        next.setPadding(dp(16), 0, dp(16), 0);
+        TextView next = text("›", 28, color, false);
+        next.setGravity(Gravity.CENTER);
         next.setOnClickListener(v -> { month.add(Calendar.MONTH, 1); render(); });
-        TextView label = text(cap(new SimpleDateFormat("MMMM 'de' yyyy", BR).format(month.getTime())), 17, TEXT, true);
+        TextView label = text(cap(new SimpleDateFormat("MMMM 'de' yyyy", BR).format(month.getTime())), 15, color, true);
         label.setGravity(Gravity.CENTER);
-        nav.addView(prev);
+        nav.addView(prev, new LinearLayout.LayoutParams(dp(44), dp(44)));
         nav.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-        nav.addView(next);
+        nav.addView(next, new LinearLayout.LayoutParams(dp(44), dp(44)));
         return nav;
     }
 
@@ -650,7 +1233,6 @@ public class MainActivity extends Activity {
         return c.getTimeInMillis();
     }
 
-    /** Lançamento manual: agora, se o mês aberto é o atual; senão, dia 1 do mês aberto ao meio-dia. */
     private long timestampForSelectedMonth() {
         long now = System.currentTimeMillis();
         if (now >= monthStart() && now < monthEnd()) return now;
@@ -664,11 +1246,71 @@ public class MainActivity extends Activity {
         c.set(Calendar.MILLISECOND, 0);
     }
 
-    // ================= Helpers de interface =================
+    // =====================================================================
+    // Componentes visuais
+    // =====================================================================
 
-    private int colorFor(String category) {
-        int i = Arrays.asList(Categorizer.EXPENSE_CATEGORIES).indexOf(category);
-        return CAT_COLORS[(i < 0 ? CAT_COLORS.length - 1 : i) % CAT_COLORS.length];
+    private View pageHeader(String title, String subtitle) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(4), dp(14), dp(4), dp(14));
+        TextView t = text(title, 28, TEXT, true);
+        t.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        l.addView(t);
+        if (subtitle != null) l.addView(text(subtitle, 14, MUTED, false));
+        return l;
+    }
+
+    private View cardTitle(String title, String subtitle) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.addView(text(title, 17, TEXT, true));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 13, MUTED, false);
+            s.setPadding(0, dp(2), 0, 0);
+            l.addView(s);
+        }
+        return l;
+    }
+
+    private View emptyState(String emoji, String title, String body) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER_HORIZONTAL);
+        l.setPadding(dp(8), dp(20), dp(8), dp(12));
+        TextView e = text(emoji, 34, TEXT, false);
+        l.addView(e);
+        TextView t = text(title, 15, TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(8), 0, dp(2));
+        l.addView(t);
+        TextView b = text(body, 13, MUTED, false);
+        b.setGravity(Gravity.CENTER);
+        l.addView(b);
+        return l;
+    }
+
+    private TextView emojiBadge(Db.Category c) {
+        TextView t = text(c.emoji, 20, TEXT, false);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(round(withAlpha(c.color, 0x22), 14));
+        return t;
+    }
+
+    private LinearLayout.LayoutParams badgeParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        lp.rightMargin = dp(12);
+        return lp;
+    }
+
+    private TextView note(String s) {
+        TextView t = text(s, 12, MUTED, false);
+        t.setPadding(0, dp(6), 0, 0);
+        return t;
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 
     private static void add(Map<String, Long> m, String k, long v) {
@@ -686,20 +1328,14 @@ public class MainActivity extends Activity {
         t.setText(s);
         t.setTextSize(sp);
         t.setTextColor(color);
-        if (bold) t.setTypeface(null, Typeface.BOLD);
+        t.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
         return t;
     }
 
     private TextView label(String s) {
-        TextView t = text(s, 12, MUTED, false);
-        t.setPadding(dp(4), dp(10), 0, 0);
+        TextView t = text(s, 12, MUTED, true);
+        t.setPadding(dp(4), dp(14), 0, dp(6));
         return t;
-    }
-
-    private View space(int h) {
-        View v = new View(this);
-        v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(h)));
-        return v;
     }
 
     private GradientDrawable round(int color, int radiusDp) {
@@ -709,35 +1345,36 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    private RippleDrawable ripple(int color, int radiusDp) {
+        GradientDrawable mask = round(Color.WHITE, radiusDp);
+        return new RippleDrawable(ColorStateList.valueOf(0x1A0F172A), color == 0 ? null : round(color, radiusDp), mask);
+    }
+
+    private LinearLayout.LayoutParams cardParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(14);
+        return lp;
+    }
+
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(round(CARD, 14));
-        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.setBackground(round(SURFACE, 22));
+        c.setPadding(dp(16), dp(16), dp(16), dp(14));
         c.setElevation(dp(1));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.bottomMargin = dp(10);
-        c.setLayoutParams(lp);
+        c.setLayoutParams(cardParams());
         return c;
     }
 
-    private View kv(String k, String v, int color) {
-        LinearLayout l = new LinearLayout(this);
-        l.setPadding(0, dp(3), 0, dp(3));
-        l.addView(text(k, 14, MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
-        l.addView(text(v, 14, color, true));
-        return l;
-    }
-
-    private TextView button(String s, View.OnClickListener l) {
-        TextView b = text(s, 15, Color.WHITE, true);
+    /** style: 0 = principal (verde), 1 = secundário (contorno), 2 = perigo (vermelho). */
+    private TextView button(String s, int style, View.OnClickListener l) {
+        int bg = style == 0 ? PRIMARY : style == 2 ? RED : PRIMARY_SOFT;
+        int fg = style == 1 ? PRIMARY_DARK : Color.WHITE;
+        TextView b = text(s, 15, fg, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(round(PRIMARY, 10));
-        b.setPadding(dp(16), dp(12), dp(16), dp(12));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), round(bg, 14), null));
+        b.setPadding(dp(16), dp(13), dp(16), dp(13));
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.bottomMargin = dp(10);
-        b.setLayoutParams(lp);
         return b;
     }
 
@@ -748,14 +1385,11 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private Spinner spinner(String[] items, String selected) {
-        Spinner s = new Spinner(this);
-        ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        s.setAdapter(a);
-        int i = Arrays.asList(items).indexOf(selected);
-        if (i >= 0) s.setSelection(i);
-        return s;
+    private EditText moneyInput(String hint) {
+        EditText e = input(hint, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        e.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,."));
+        e.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        return e;
     }
 
     private View pad(View v) {
@@ -784,6 +1418,11 @@ public class MainActivity extends Activity {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         cm.setPrimaryClip(ClipData.newPlainText("notificação", s));
         toast("Copiado.");
+    }
+
+    private static String firstLine(String s) {
+        int i = s.indexOf('\n');
+        return i < 0 ? s : s.substring(0, i);
     }
 
     private static String cap(String s) {
