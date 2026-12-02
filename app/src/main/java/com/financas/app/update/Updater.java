@@ -38,6 +38,12 @@ public final class Updater {
     private static final int JOB_ID = 4201;
     private static final int NOTIF_ID = 4202;
     public static final String EXTRA_UPDATE = "open_update";
+    static final String PREF_LAST_URL = "last_update_url";
+
+    /** Link da página de versões (plano B: baixar e instalar pelo navegador). */
+    public static String releasesPage() {
+        return "https://github.com/" + REPO + "/releases/latest";
+    }
 
     public static class Release {
         public int versionCode;
@@ -163,9 +169,9 @@ public final class Updater {
         PackageInstaller installer = c.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(c.getPackageName());
-        if (Build.VERSION.SDK_INT >= 31) {
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
-        }
+        // Sem setRequireUserAction: o Android mostra a confirmação "Atualizar" (app fora da loja não pode se
+        // atualizar em silêncio). Guardamos o link para o plano B, caso o instalador recuse.
+        c.getSharedPreferences("prefs", Context.MODE_PRIVATE).edit().putString(PREF_LAST_URL, r.url).apply();
         int sessionId = installer.createSession(params);
         PackageInstaller.Session session = installer.openSession(sessionId);
         try (InputStream in = con.getInputStream();
