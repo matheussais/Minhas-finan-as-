@@ -112,7 +112,11 @@ public final class Updater {
                 .setPeriodic(12L * 60 * 60 * 1000)
                 .setPersisted(true)
                 .build();
-        js.schedule(job);
+        try {
+            js.schedule(job);
+        } catch (RuntimeException ignored) {
+            // Nunca derrubar o app por causa do agendamento; a verificação ao abrir continua funcionando.
+        }
     }
 
     /** Mostra a notificação "Atualização disponível". */
