@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Conferir senha da assinatura
         env:
@@ -23,12 +23,13 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      - name: SDK do Android (já vem no servidor)
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Testes do leitor de notificações
         run: |
