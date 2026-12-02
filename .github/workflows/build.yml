@@ -1,0 +1,52 @@
+name: Gerar APK e publicar atualização
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir senha da assinatura
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::Falta o segredo SIGNING_PASSWORD (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Testes do leitor de notificações
+        run: |
+          chmod +x gradlew
+          ./gradlew test --no-daemon
+
+      - name: Gerar APK assinado
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk MinhasFinancas.apk
+
+      - name: Publicar versão (o app avisa que tem atualização)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Versão 1.${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          files: MinhasFinancas.apk
+          make_latest: true

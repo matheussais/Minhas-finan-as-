@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Carteira simples com uma moeda -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- corpo da carteira -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,40 h40 a4,4 0 0 1 4,4 v24 a4,4 0 0 1 -4,4 h-40 a4,4 0 0 1 -4,-4 v-24 a4,4 0 0 1 4,-4 z" />
+    <!-- aba -->
+    <path
+        android:fillColor="#CFEDE2"
+        android:pathData="M60,50 h18 v12 h-18 a6,6 0 0 1 0,-12 z" />
+    <!-- botão -->
+    <path
+        android:fillColor="#14805E"
+        android:pathData="M64,56 m-3,0 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0" />
+</vector>
