@@ -1,0 +1,61 @@
+name: Teste no celular virtual
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  emulador:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: SDK do Android
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Gerar APK de teste
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Ativar aceleração (KVM)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Abrir o app no celular virtual
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb logcat -c
+            adb shell am start -W -n com.financas.app/.MainActivity
+            sleep 15
+            adb shell monkey -p com.financas.app --pct-syskeys 0 --throttle 400 -s 42 300 > monkey.txt 2>&1 || true
+            sleep 5
+            adb logcat -d -b crash > crash.txt || true
+            adb logcat -d -s AndroidRuntime:E > runtime.txt || true
+
+      - name: Resultado
+        if: always()
+        run: |
+          cat crash.txt runtime.txt 2>/dev/null | grep -v '^-----' | head -60 > erro.txt || true
+          if [ -s erro.txt ]; then
+            msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' erro.txt)
+            echo "::error title=App fechou::${msg}"
+            exit 1
+          fi
+          echo "::notice title=OK::O app abriu e passou pelo teste de toques sem fechar."
