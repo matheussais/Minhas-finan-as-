@@ -52,6 +52,9 @@ open --ei tab 0 --ez pick_first true
 shot 5_escolher_categoria 4
 adb shell input keyevent 4
 
+open --ei tab 2 --ez invest_first true
+shot 5c_investimento_peca 4
+adb shell input keyevent 4
 open --ei tab 0 --ez pick_income true
 shot 5b_foi_venda 4
 adb shell input keyevent 4

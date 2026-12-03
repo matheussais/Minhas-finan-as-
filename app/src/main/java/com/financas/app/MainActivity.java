@@ -175,6 +175,16 @@ public class MainActivity extends Activity {
             intent.removeExtra(Updater.EXTRA_UPDATE);
             openUpdateFromNotification();
         }
+        long inv = intent.getLongExtra(AskCategory.EXTRA_PICK_INVEST, -1);
+        if (inv > 0) {
+            intent.removeExtra(AskCategory.EXTRA_PICK_INVEST);
+            AskCategory.cancel(this, inv);
+            Db.Tx t = db.getTx(inv);
+            if (t != null) {
+                db.changeCategory(t, Categorizer.INVESTIMENTO);
+                content.post(() -> investmentChoice(t, null));
+            }
+        }
         long pick = intent.getLongExtra(AskCategory.EXTRA_PICK_TX, -1);
         if (pick > 0) {
             intent.removeExtra(AskCategory.EXTRA_PICK_TX);
@@ -188,6 +198,13 @@ public class MainActivity extends Activity {
             if (intent.hasExtra("tab")) tab = intent.getIntExtra("tab", 0);
             if (intent.hasExtra("cat")) drillCategory = intent.getStringExtra("cat");
             if (intent.getBooleanExtra("pick_first", false)) content.post(this::classifyPending);
+            if (intent.getBooleanExtra("invest_first", false)) {
+                for (Db.Tx p : db.pendingTx()) if (!p.income) {
+                    db.changeCategory(p, Categorizer.INVESTIMENTO);
+                    content.post(() -> investmentChoice(p, null));
+                    break;
+                }
+            }
             if (intent.getBooleanExtra("pick_income", false)) {
                 for (Db.Tx p : db.pendingTx()) if (p.income) { content.post(() -> pickSaleFor(p, null)); break; }
             }
@@ -495,8 +512,9 @@ public class MainActivity extends Activity {
         r.soldItems = db.itemsSold(monthStart(), monthEnd());
         r.stock = db.itemsInStock();
         for (Db.Item i : r.boughtItems) { r.bought += i.cost; r.boughtCount++; }
+        r.bought += db.extrasBetween(monthStart(), monthEnd()); // peças e gastos do mês também são investimento
         for (Db.Item i : r.soldItems) { r.sold += i.saleValue; r.profit += i.profit(); r.soldCount++; }
-        for (Db.Item i : r.stock) { r.stockValue += i.cost; r.stockCount++; }
+        for (Db.Item i : r.stock) { r.stockValue += i.totalCost(); r.stockCount++; }
         return r;
     }
 
@@ -600,10 +618,13 @@ public class MainActivity extends Activity {
         SimpleDateFormat f = new SimpleDateFormat("dd/MM", BR);
         String sub;
         if (i.sold()) {
-            sub = "Comprado " + TextUtil.money(i.cost) + " → vendido " + TextUtil.money(i.saleValue);
+            sub = "Custou " + TextUtil.money(i.totalCost()) + " → vendido " + TextUtil.money(i.saleValue);
         } else {
             long days = Math.max(0, (System.currentTimeMillis() - i.buyTs) / 86_400_000L);
             sub = "Comprado em " + f.format(new Date(i.buyTs)) + " · há " + days + (days == 1 ? " dia" : " dias");
+        }
+        if (i.extras > 0) {
+            sub = TextUtil.money(i.cost) + " + " + TextUtil.money(i.extras) + " em peças · " + sub;
         }
         TextView s = text(sub, 12, MUTED, false);
         s.setSingleLine(true);
@@ -616,12 +637,17 @@ public class MainActivity extends Activity {
         if (i.sold()) {
             long p = i.profit();
             right.addView(text((p >= 0 ? "+ " : "- ") + TextUtil.money(Math.abs(p)), 15, p >= 0 ? GREEN : RED, true));
-            int margin = i.cost > 0 ? (int) Math.round(p * 100.0 / i.cost) : 0;
+            int margin = i.totalCost() > 0 ? (int) Math.round(p * 100.0 / i.totalCost()) : 0;
             TextView m = text(margin + "%", 12, MUTED, false);
             m.setGravity(Gravity.END);
             right.addView(m);
         } else {
-            right.addView(text(TextUtil.money(i.cost), 15, TEXT, true));
+            right.addView(text(TextUtil.money(i.totalCost()), 15, TEXT, true));
+            if (i.extras > 0) {
+                TextView tot = text("custo total", 11, MUTED, false);
+                tot.setGravity(Gravity.END);
+                right.addView(tot);
+            }
         }
         right.setPadding(dp(8), 0, 0, 0);
         row.addView(right);
@@ -630,12 +656,19 @@ public class MainActivity extends Activity {
     }
 
     private void itemOptions(Db.Item i) {
-        String[] opts = i.sold()
-                ? new String[]{"Editar", "Desfazer venda", "Excluir"}
-                : new String[]{"Registrar venda", "Editar", "Excluir"};
+        List<String> ol = new ArrayList<>();
+        if (!i.sold()) ol.add("Registrar venda");
+        ol.add("＋ Adicionar peça ou gasto");
+        ol.add("Ver custos (" + TextUtil.money(i.totalCost()) + ")");
+        ol.add("Editar");
+        if (i.sold()) ol.add("Desfazer venda");
+        ol.add("Excluir");
+        String[] opts = ol.toArray(new String[0]);
         new AlertDialog.Builder(this).setTitle(i.name).setItems(opts, (d, w) -> {
             String o = opts[w];
             if (o.equals("Registrar venda")) sellDialog(i, -1, 0);
+            else if (o.startsWith("＋")) addExtraDialog(i, null, null);
+            else if (o.startsWith("Ver custos")) costsDialog(i);
             else if (o.equals("Editar")) itemDialog(i);
             else if (o.equals("Desfazer venda")) { db.undoSale(i); render(); }
             else confirm("Excluir \"" + i.name + "\"?", () -> { db.deleteItem(i.id); render(); });
@@ -647,7 +680,7 @@ public class MainActivity extends Activity {
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         EditText name = input("O que é (ex.: Dell Latitude i5 8GB)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        EditText cost = moneyInput("Quanto pagou (ex.: 1200,00)");
+        EditText cost = moneyInput("Preço de compra (ex.: 1200,00)");
         if (existing != null) {
             name.setText(existing.name);
             cost.setText(TextUtil.money(existing.cost).replace("R$ ", ""));
@@ -678,7 +711,8 @@ public class MainActivity extends Activity {
     private void sellDialog(Db.Item i, long presetValue, long saleTx) {
         EditText value = moneyInput("Valor da venda (ex.: 1800,00)");
         if (presetValue > 0) value.setText(TextUtil.money(presetValue).replace("R$ ", ""));
-        TextView hint = text("Pagou " + TextUtil.money(i.cost), 13, MUTED, false);
+        TextView hint = text("Custo total: " + TextUtil.money(i.totalCost())
+                + (i.extras > 0 ? " (compra " + TextUtil.money(i.cost) + " + peças " + TextUtil.money(i.extras) + ")" : ""), 13, MUTED, false);
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         f.addView(hint);
@@ -690,7 +724,7 @@ public class MainActivity extends Activity {
             if (val <= 0) { value.setError("Valor inválido"); return; }
             db.sellItem(i.id, val, saleTx > 0 ? db.getTx(saleTx).ts : timestampForSelectedMonth(), saleTx);
             dlg.dismiss();
-            long p = val - i.cost;
+            long p = val - i.totalCost();
             toast((p >= 0 ? "Lucro de " : "Prejuízo de ") + TextUtil.money(Math.abs(p)) + " 💰");
             render();
         }));
@@ -745,8 +779,8 @@ public class MainActivity extends Activity {
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             col.addView(text(i.name, 15, TEXT, true));
-            long p = t.amount - i.cost;
-            col.addView(text("Pagou " + TextUtil.money(i.cost) + " · lucro " + (p >= 0 ? "" : "-") + TextUtil.money(Math.abs(p)), 12, p >= 0 ? GREEN : RED, false));
+            long p = t.amount - i.totalCost();
+            col.addView(text("Custou " + TextUtil.money(i.totalCost()) + " · lucro " + (p >= 0 ? "" : "-") + TextUtil.money(Math.abs(p)), 12, p >= 0 ? GREEN : RED, false));
             row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             row.setOnClickListener(v -> {
                 dlg.dismiss();
@@ -794,7 +828,74 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    /** Compra marcada como investimento: pergunta o que foi comprado. */
+    /**
+     * Compra marcada como investimento: é um notebook novo para o estoque
+     * ou uma peça/gasto (teclado, bateria, conserto…) de um notebook que você já tem?
+     */
+    private void investmentChoice(Db.Tx t, Runnable after) {
+        if (db.itemForTx(t.id) != null || db.extraForTx(t.id) != null) { if (after != null) after.run(); return; }
+        List<Db.Item> stock = db.itemsInStock();
+        if (stock.isEmpty()) { nameInvestment(t, after); return; }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(8));
+        box.addView(text("💻 Investimento", 20, TEXT, true));
+        TextView sub = text(TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " em " + t.merchant), 14, MUTED, false);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(360)));
+        final boolean[] handled = {false};
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box)
+                .setOnCancelListener(d -> { if (!handled[0]) nameInvestment(t, after); })
+                .create();
+
+        LinearLayout novo = new LinearLayout(this);
+        novo.setGravity(Gravity.CENTER_VERTICAL);
+        novo.setPadding(dp(8), dp(12), dp(8), dp(12));
+        novo.setBackground(ripple(PRIMARY_SOFT, 14));
+        TextView nb = text("＋", 20, PRIMARY, true);
+        nb.setGravity(Gravity.CENTER);
+        nb.setBackground(round(SURFACE, 14));
+        novo.addView(nb, badgeParams());
+        LinearLayout nc = new LinearLayout(this);
+        nc.setOrientation(LinearLayout.VERTICAL);
+        nc.addView(text("Notebook novo para o estoque", 15, TEXT, true));
+        nc.addView(text("Comprei um notebook para revender", 12, MUTED, false));
+        novo.addView(nc, new LinearLayout.LayoutParams(0, -2, 1));
+        novo.setOnClickListener(v -> { handled[0] = true; dlg.dismiss(); nameInvestment(t, after); });
+        list.addView(novo);
+
+        list.addView(label("Ou é peça/gasto de qual notebook? (teclado, bateria, SSD, conserto…)"));
+        for (Db.Item i : stock) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(8), dp(10), dp(8), dp(10));
+            row.setBackground(ripple(SURFACE, 14));
+            TextView b = text("🔧", 18, TEXT, false);
+            b.setGravity(Gravity.CENTER);
+            b.setBackground(round(withAlpha(INVEST_COLOR, 0x22), 14));
+            row.addView(b, badgeParams());
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.addView(text(i.name, 15, TEXT, true));
+            col.addView(text("Custo " + TextUtil.money(i.totalCost()) + " → passa a " + TextUtil.money(i.totalCost() + t.amount), 12, MUTED, false));
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            row.setOnClickListener(v -> {
+                handled[0] = true;
+                dlg.dismiss();
+                addExtraDialog(i, t, after);
+            });
+            list.addView(row);
+        }
+        dlg.show();
+    }
+
+    /** Compra que vira um notebook novo no estoque. */
     private void nameInvestment(Db.Tx t, Runnable after) {
         if (db.itemForTx(t.id) != null) { if (after != null) after.run(); return; }
         EditText name = input("O que comprou (ex.: Dell Latitude i5 8GB)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -804,7 +905,7 @@ public class MainActivity extends Activity {
         f.setOrientation(LinearLayout.VERTICAL);
         f.addView(text("Compra de " + TextUtil.money(t.amount) + " vai para o estoque", 13, MUTED, false));
         f.addView(name);
-        new AlertDialog.Builder(this).setTitle("💻 Investimento").setView(pad(f))
+        new AlertDialog.Builder(this).setTitle("💻 Notebook novo").setView(pad(f))
                 .setPositiveButton("Salvar", (d, w) -> {
                     String n = name.getText().toString().trim();
                     db.addItem(n.isEmpty() ? AskCategory.defaultItemName(t) : n, t.amount, t.ts, t.id);
@@ -817,6 +918,109 @@ public class MainActivity extends Activity {
                     if (after != null) after.run();
                 })
                 .show();
+    }
+
+    /**
+     * Adiciona uma peça ou gasto a um notebook. Com t (compra da notificação), o valor vem dela;
+     * sem t, você digita o valor (ex.: comprou em dinheiro).
+     */
+    private void addExtraDialog(Db.Item item, Db.Tx t, Runnable after) {
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        EditText desc = input("O que é (ex.: Teclado, bateria, SSD, conserto)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        EditText value = moneyInput("Valor (ex.: 54,00)");
+        f.addView(text("Para: " + item.name + " (custo atual " + TextUtil.money(item.totalCost()) + ")", 13, MUTED, false));
+        f.addView(desc);
+        if (t == null) f.addView(value);
+        else f.addView(text("Valor: " + TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " · " + t.merchant), 14, TEXT, true));
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("🔧 Peça ou gasto").setView(pad(f))
+                .setPositiveButton("Adicionar", null)
+                .setNegativeButton("Cancelar", null)
+                .setOnCancelListener(d -> {
+                    if (t != null) { // não deixar a compra solta: vira peça com o nome do estabelecimento
+                        db.addExtra(item.id, t.merchant.isEmpty() ? "Peça" : t.merchant, t.amount, t.ts, t.id);
+                        render();
+                        if (after != null) after.run();
+                    }
+                })
+                .create();
+        dlg.setOnShowListener(x -> {
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> dlg.cancel());
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String d = desc.getText().toString().trim();
+                if (d.isEmpty()) d = t != null && !t.merchant.isEmpty() ? t.merchant : "Peça";
+                long amount = t != null ? t.amount : TextUtil.parseMoney(value.getText().toString());
+                if (amount <= 0) { value.setError("Valor inválido"); return; }
+                db.addExtra(item.id, cap(d), amount, t != null ? t.ts : timestampForSelectedMonth(), t != null ? t.id : 0);
+                dlg.dismiss();
+                toast(item.name + ": custo agora " + TextUtil.money(item.totalCost() + amount));
+                render();
+                if (after != null) after.run();
+            });
+        });
+        dlg.show();
+    }
+
+    /** Detalhe do custo: compra + cada peça/gasto. Toque numa peça para excluir. */
+    private void costsDialog(Db.Item i) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        SimpleDateFormat f = new SimpleDateFormat("dd/MM", BR);
+        box.addView(costLine("💻 Compra", f.format(new Date(i.buyTs)), i.cost, null));
+        List<Db.Extra> extras = db.extras(i.id);
+        AlertDialog[] holder = new AlertDialog[1];
+        for (Db.Extra e : extras) {
+            box.addView(costLine("🔧 " + e.description, f.format(new Date(e.ts)), e.amount, v -> {
+                confirm("Remover \"" + e.description + "\" (" + TextUtil.money(e.amount) + ") deste notebook?"
+                        + (e.tx > 0 ? "\nO lançamento continua em Investimento." : ""), () -> {
+                    db.deleteExtra(e.id);
+                    if (holder[0] != null) holder[0].dismiss();
+                    render();
+                });
+            }));
+        }
+        View line = new View(this);
+        line.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(1));
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        box.addView(line, lp);
+        LinearLayout tot = new LinearLayout(this);
+        tot.addView(text("Custo total", 16, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        tot.addView(text(TextUtil.money(i.totalCost()), 16, TEXT, true));
+        box.addView(tot);
+        if (i.sold()) {
+            LinearLayout s = new LinearLayout(this);
+            s.setPadding(0, dp(6), 0, 0);
+            s.addView(text("Vendido por", 14, MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
+            s.addView(text(TextUtil.money(i.saleValue), 14, TEXT, false));
+            box.addView(s);
+            LinearLayout pr = new LinearLayout(this);
+            pr.addView(text("Lucro", 16, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+            pr.addView(text(TextUtil.money(i.profit()), 16, i.profit() >= 0 ? GREEN : RED, true));
+            box.addView(pr);
+        }
+        if (!extras.isEmpty()) box.addView(note("Toque numa peça para remover."));
+        holder[0] = new AlertDialog.Builder(this).setTitle(i.name).setView(pad(box))
+                .setPositiveButton("＋ Peça ou gasto", (d, w) -> addExtraDialog(i, null, null))
+                .setNegativeButton("Fechar", null).show();
+    }
+
+    private View costLine(String label, String date, long amount, View.OnClickListener onClick) {
+        LinearLayout l = new LinearLayout(this);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setPadding(0, dp(8), 0, dp(8));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(label, 15, TEXT, false));
+        col.addView(text(date, 12, MUTED, false));
+        l.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        l.addView(text(TextUtil.money(amount), 15, TEXT, true));
+        if (onClick != null) {
+            l.setBackground(ripple(SURFACE, 10));
+            l.setOnClickListener(onClick);
+        }
+        return l;
     }
 
     // ---------- Detalhe de uma categoria ----------
@@ -1007,7 +1211,12 @@ public class MainActivity extends Activity {
             String sub = c.fullName() + " · " + t.type + " · " + when;
             if (Categorizer.INVESTIMENTO.equals(t.category) || Categorizer.VENDA.equals(t.category)) {
                 Db.Item it = db.itemForTx(t.id);
+                Db.Extra ex = it == null ? db.extraForTx(t.id) : null;
                 if (it != null) sub = (t.income ? "Venda · " : "Estoque · ") + it.name + " · " + when;
+                else if (ex != null) {
+                    Db.Item owner = db.getItem(ex.itemId);
+                    sub = "Peça · " + ex.description + (owner != null ? " → " + owner.name : "") + " · " + when;
+                }
             }
             TextView s = text(sub, 12, MUTED, false);
             s.setSingleLine(true);
@@ -1139,7 +1348,7 @@ public class MainActivity extends Activity {
             int n = db.changeCategory(t, name);
             AskCategory.cancel(this, t.id);
             if (Categorizer.INVESTIMENTO.equals(name)) {
-                nameInvestment(t, after);
+                investmentChoice(t, after);
                 return;
             }
             if (n > 1) toast(n + " lançamentos de \"" + t.merchant + "\" foram para " + name + ".");

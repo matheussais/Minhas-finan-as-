@@ -28,6 +28,8 @@ public final class AskCategory {
     public static final String ASK_NEVER = "never";
 
     public static final String EXTRA_PICK_TX = "pick_tx";
+    /** Botão "Investimento": abre o app para escolher se é notebook novo ou peça de um do estoque. */
+    public static final String EXTRA_PICK_INVEST = "pick_invest";
     static final String ACTION_CONFIRM = "com.financas.app.CONFIRM_CATEGORY";
     static final String ACTION_DISCARD = "com.financas.app.DISCARD_TX";
     static final String EXTRA_TX = "tx";
@@ -103,9 +105,9 @@ public final class AskCategory {
             return;
         }
 
-        Intent inv = new Intent(c, CategoryActionReceiver.class).setAction(ACTION_CONFIRM)
-                .putExtra(EXTRA_TX, t.id).putExtra(EXTRA_CATEGORY, Categorizer.INVESTIMENTO);
-        PendingIntent invPi = PendingIntent.getBroadcast(c, id + 1_000_000, inv,
+        Intent inv = new Intent(c, MainActivity.class).putExtra(EXTRA_PICK_INVEST, t.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent invPi = PendingIntent.getActivity(c, id + 1_000_000, inv,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Db.Category cat = Db.get(c).category(t.category);
         Notification n = new Notification.Builder(c, CHANNEL)

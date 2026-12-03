@@ -16,7 +16,7 @@ import java.util.Map;
 
 /** Banco de dados local (fica só no celular). */
 public class Db extends SQLiteOpenHelper {
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
     private static Db instance;
 
     public static synchronized Db get(Context c) {
@@ -68,6 +68,9 @@ public class Db extends SQLiteOpenHelper {
     /** v5: transações descartadas (para a mesma notificação não entrar de novo). */
     private static void createDiscarded(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS discarded (amount INTEGER, income INTEGER, mkey TEXT, ts INTEGER)");
+        // v6: peças e gastos extras de cada item (teclado, bateria, conserto…)
+        db.execSQL("CREATE TABLE IF NOT EXISTS item_costs (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, " +
+                "description TEXT, amount INTEGER NOT NULL, ts INTEGER NOT NULL, tx INTEGER)");
     }
 
     @Override
@@ -415,6 +418,7 @@ public class Db extends SQLiteOpenHelper {
                 db.update("items", v, "id=?", new String[]{String.valueOf(i.id)});
             }
         }
+        db.delete("item_costs", "tx=?", new String[]{String.valueOf(id)});
         db.delete("tx", "id=?", new String[]{String.valueOf(id)});
     }
 
@@ -432,6 +436,7 @@ public class Db extends SQLiteOpenHelper {
         boolean wasInvestment = Categorizer.INVESTIMENTO.equals(t.category);
         if (wasInvestment && !Categorizer.INVESTIMENTO.equals(category)) {
             db.delete("items", "buy_tx=? AND sale_value IS NULL", new String[]{String.valueOf(t.id)});
+            db.delete("item_costs", "tx=?", new String[]{String.valueOf(t.id)});
         }
         // Investimento e vendas são decididos caso a caso: não viram regra para o estabelecimento.
         if (mkey.isEmpty() || t.income || Categorizer.INVESTIMENTO.equals(category)) {
@@ -465,14 +470,22 @@ public class Db extends SQLiteOpenHelper {
     // ---------- Investimentos (itens comprados para revender) ----------
 
     public static class Item {
-        public long id, cost, buyTs, buyTx, saleValue = -1, saleTs, saleTx;
+        /** cost = preço de compra; extras = soma das peças e gastos adicionados depois. */
+        public long id, cost, extras, buyTs, buyTx, saleValue = -1, saleTs, saleTx;
         public String name;
 
         public boolean sold() { return saleValue >= 0; }
-        public long profit() { return sold() ? saleValue - cost : 0; }
+        public long totalCost() { return cost + extras; }
+        public long profit() { return sold() ? saleValue - totalCost() : 0; }
     }
 
-    private static final String ITEM_COLS = "id, name, cost, buy_ts, buy_tx, sale_value, sale_ts, sale_tx";
+    public static class Extra {
+        public long id, itemId, amount, ts, tx;
+        public String description;
+    }
+
+    private static final String ITEM_COLS = "id, name, cost, buy_ts, buy_tx, sale_value, sale_ts, sale_tx, "
+            + "(SELECT IFNULL(SUM(amount), 0) FROM item_costs WHERE item_id = items.id)";
 
     private static Item readItem(Cursor c) {
         Item i = new Item();
@@ -481,6 +494,7 @@ public class Db extends SQLiteOpenHelper {
         i.saleValue = c.isNull(5) ? -1 : c.getLong(5);
         i.saleTs = c.isNull(6) ? 0 : c.getLong(6);
         i.saleTx = c.isNull(7) ? 0 : c.getLong(7);
+        i.extras = c.getLong(8);
         return i;
     }
 
@@ -509,7 +523,63 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public void deleteItem(long id) {
-        getWritableDatabase().delete("items", "id=?", new String[]{String.valueOf(id)});
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("item_costs", "item_id=?", new String[]{String.valueOf(id)});
+        db.delete("items", "id=?", new String[]{String.valueOf(id)});
+    }
+
+    public Item getItem(long id) {
+        List<Item> l = queryItems("id=?", new String[]{String.valueOf(id)}, "id");
+        return l.isEmpty() ? null : l.get(0);
+    }
+
+    /** Adiciona uma peça ou gasto (ex.: teclado) ao custo de um item. */
+    public long addExtra(long itemId, String description, long amount, long ts, long txId) {
+        ContentValues v = new ContentValues();
+        v.put("item_id", itemId);
+        v.put("description", description);
+        v.put("amount", amount);
+        v.put("ts", ts);
+        if (txId > 0) v.put("tx", txId);
+        return getWritableDatabase().insert("item_costs", null, v);
+    }
+
+    public List<Extra> extras(long itemId) {
+        List<Extra> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT id, item_id, description, amount, ts, tx FROM item_costs WHERE item_id=? ORDER BY ts",
+                new String[]{String.valueOf(itemId)})) {
+            while (c.moveToNext()) out.add(readExtra(c));
+        }
+        return out;
+    }
+
+    private static Extra readExtra(Cursor c) {
+        Extra e = new Extra();
+        e.id = c.getLong(0); e.itemId = c.getLong(1); e.description = c.getString(2);
+        e.amount = c.getLong(3); e.ts = c.getLong(4); e.tx = c.isNull(5) ? 0 : c.getLong(5);
+        return e;
+    }
+
+    /** Peça ligada a um lançamento (compra que veio da notificação). */
+    public Extra extraForTx(long txId) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT id, item_id, description, amount, ts, tx FROM item_costs WHERE tx=?", new String[]{String.valueOf(txId)})) {
+            return c.moveToFirst() ? readExtra(c) : null;
+        }
+    }
+
+    /** Soma das peças e gastos lançados no período (entram como investimento do mês). */
+    public long extrasBetween(long from, long to) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT IFNULL(SUM(amount), 0) FROM item_costs WHERE ts>=? AND ts<?",
+                new String[]{String.valueOf(from), String.valueOf(to)})) {
+            return c.moveToFirst() ? c.getLong(0) : 0;
+        }
+    }
+
+    public void deleteExtra(long id) {
+        getWritableDatabase().delete("item_costs", "id=?", new String[]{String.valueOf(id)});
     }
 
     /** Registra a venda. Se veio de uma entrada (Pix/transferência), marca a entrada como "Venda". */
@@ -629,6 +699,7 @@ public class Db extends SQLiteOpenHelper {
         db.delete("rules", null, null);
         db.delete("unparsed", null, null);
         db.delete("items", null, null);
+        db.delete("item_costs", null, null);
         db.execSQL("DROP TABLE IF EXISTS categories");
         createCategories(db);
         ensureCategorySchema(db);

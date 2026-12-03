@@ -62,10 +62,11 @@ final class DemoData {
         long dom = now.get(Calendar.DAY_OF_MONTH) - 1;
         long d1 = Math.min(1, dom), d3 = Math.min(3, dom), d5 = Math.min(5, dom), d6 = Math.min(6, dom);
         Db.Tx buy = new Db.Tx();
-        buy.ts = nowMs - d1 * day; buy.amount = 110000; buy.type = "Pix enviado"; buy.merchant = "Carlos Souza";
+        buy.ts = nowMs - d1 * day; buy.amount = 100000; buy.type = "Pix enviado"; buy.merchant = "Carlos Souza";
         buy.category = Categorizer.INVESTIMENTO; buy.source = "C6 Bank"; buy.raw = "";
         db.insertTx(buy);
-        db.addItem("Dell Latitude 5490 i5 8GB", 110000, buy.ts, buy.id);
+        long dell = db.addItem("Dell Latitude 5490 i5 8GB", 100000, buy.ts, buy.id);
+        db.addExtra(dell, "Teclado", 5400, nowMs - 3_600_000L, 0);
         db.addItem("Lenovo IdeaPad 3 i3", 85000, nowMs - d3 * day, 0);
         long a1 = db.addItem("Acer Aspire 5 Ryzen 5", 140000, nowMs - 20 * day, 0);
         db.sellItem(a1, 210000, nowMs - d5 * day, 0);
