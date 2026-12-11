@@ -76,7 +76,12 @@ jobs:
       - name: Resultado
         if: always()
         run: |
-          cat crash.txt runtime.txt notif_fail.txt 2>/dev/null | grep -v '^-----' | head -60 > erro.txt || true
+          # Só conta falhas do nosso app (o celular virtual às vezes derruba apps do próprio Google).
+          : > erro.txt
+          for f in crash.txt runtime.txt; do
+            if [ -f "$f" ] && grep -q "com.financas.app" "$f"; then grep -v '^-----' "$f" | grep -A40 -B2 "com.financas.app" | head -60 >> erro.txt; fi
+          done
+          [ -f notif_fail.txt ] && cat notif_fail.txt >> erro.txt
           if [ -s erro.txt ]; then
             msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' erro.txt)
             echo "::error title=Problema no teste::${msg}"
