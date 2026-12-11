@@ -43,8 +43,8 @@ adb push notif2.sh /data/local/tmp/notif2.sh
 adb shell sh /data/local/tmp/notif2.sh
 sleep 5
 adb shell dumpsys notification --noredact > notif_dump2.txt
-if ! grep -q "Foi venda de notebook" notif_dump2.txt; then
-  echo "O app não perguntou se o Pix recebido foi venda de notebook." >> notif_fail.txt
+if ! grep -q "Foi venda" notif_dump2.txt; then
+  echo "O app não perguntou se o Pix recebido foi venda." >> notif_fail.txt
 fi
 
 # 3) Escolha de categoria (com sugestão e "Criar nova categoria")
@@ -68,6 +68,8 @@ open --ei tab 1
 shot 7_lancamentos
 open --ei tab 2
 shot 8_investimentos
+adb shell input swipe 540 1900 540 700 500
+shot 8b_investimentos_meio 2
 open --ei tab 3
 shot 9_fixos
 open --ei tab 4

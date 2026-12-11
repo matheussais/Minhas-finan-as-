@@ -65,13 +65,22 @@ final class DemoData {
         buy.ts = nowMs - d1 * day; buy.amount = 100000; buy.type = "Pix enviado"; buy.merchant = "Carlos Souza";
         buy.category = Categorizer.INVESTIMENTO; buy.source = "C6 Bank"; buy.raw = "";
         db.insertTx(buy);
-        long dell = db.addItem("Dell Latitude 5490 i5 8GB", 100000, buy.ts, buy.id);
+        long nb = db.invTypes().get(0).id; // "Notebooks"
+        long ssd = db.addInvType("SSD", "💾");
+        long carro = db.addInvType("Carro", "🚗");
+        long dell = db.addItem("Dell Latitude 5490 i5 8GB", 100000, buy.ts, buy.id, nb);
         db.addExtra(dell, "Teclado", 5400, nowMs - 3_600_000L, 0);
-        db.addItem("Lenovo IdeaPad 3 i3", 85000, nowMs - d3 * day, 0);
-        long a1 = db.addItem("Acer Aspire 5 Ryzen 5", 140000, nowMs - 20 * day, 0);
+        db.addItem("Lenovo IdeaPad 3 i3", 85000, nowMs - d3 * day, 0, nb);
+        long a1 = db.addItem("Acer Aspire 5 Ryzen 5", 140000, nowMs - 20 * day, 0, nb);
         db.sellItem(a1, 210000, nowMs - d5 * day, 0);
-        long a2 = db.addItem("HP 246 G8 i5", 95000, nowMs - 15 * day, 0);
+        long a2 = db.addItem("HP 246 G8 i5", 95000, nowMs - 15 * day, 0, nb);
         db.sellItem(a2, 145000, nowMs - d6 * day, 0);
+        db.addItem("SSD Kingston 480GB", 11000, nowMs - d3 * day, 0, ssd);
+        db.addItem("SSD WD Green 240GB", 7500, nowMs - d3 * day, 0, ssd);
+        long s1 = db.addItem("SSD Kingston 480GB", 11000, nowMs - 10 * day, 0, ssd);
+        db.sellItem(s1, 18000, nowMs - d1 * day, 0);
+        long gol = db.addItem("Gol 2012 1.0", 1800000, nowMs - 25 * day, 0, carro);
+        db.addExtra(gol, "Funilaria e pintura", 120000, nowMs - d6 * day, 0);
         // Pix recebido esperando: foi venda?
         Db.Tx in = new Db.Tx();
         in.ts = nowMs - 3_600_000L; in.amount = 160000; in.income = true; in.type = "Pix recebido";

@@ -16,7 +16,7 @@ import java.util.Map;
 
 /** Banco de dados local (fica só no celular). */
 public class Db extends SQLiteOpenHelper {
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
     private static Db instance;
 
     public static synchronized Db get(Context c) {
@@ -63,7 +63,33 @@ public class Db extends SQLiteOpenHelper {
         createItems(db);
         ensureCategorySchema(db);
         createDiscarded(db);
+        ensureInvestmentTypes(db);
     }
+
+    /** v7: tipos de investimento (Notebooks, SSD, Carro…). Itens antigos vão para "Notebooks". */
+    private static void ensureInvestmentTypes(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS inv_types (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, emoji TEXT, color INTEGER)");
+        boolean hasType = false;
+        try (Cursor c = db.rawQuery("PRAGMA table_info(items)", null)) {
+            while (c.moveToNext()) if ("type_id".equals(c.getString(1))) hasType = true;
+        }
+        if (!hasType) db.execSQL("ALTER TABLE items ADD COLUMN type_id INTEGER");
+        long first;
+        try (Cursor c = db.rawQuery("SELECT id FROM inv_types ORDER BY id LIMIT 1", null)) {
+            first = c.moveToFirst() ? c.getLong(0) : -1;
+        }
+        if (first < 0) {
+            ContentValues v = new ContentValues();
+            v.put("name", "Notebooks");
+            v.put("emoji", "💻");
+            v.put("color", TYPE_COLORS[0]);
+            first = db.insert("inv_types", null, v);
+        }
+        db.execSQL("UPDATE items SET type_id=? WHERE type_id IS NULL", new Object[]{first});
+    }
+
+    private static final int[] TYPE_COLORS = {
+            0xFF0284C7, 0xFF7C3AED, 0xFFEA580C, 0xFF059669, 0xFFDB2777, 0xFFCA8A04, 0xFF4F46E5, 0xFF0D9488};
 
     /** v5: transações descartadas (para a mesma notificação não entrar de novo). */
     private static void createDiscarded(SQLiteDatabase db) {
@@ -85,6 +111,7 @@ public class Db extends SQLiteOpenHelper {
         }
         ensureCategorySchema(db);
         createDiscarded(db);
+        ensureInvestmentTypes(db);
     }
 
     /** v4: subcategorias (coluna parent) e chave original das categorias padrão (ckey), para poder renomear. */
@@ -471,7 +498,7 @@ public class Db extends SQLiteOpenHelper {
 
     public static class Item {
         /** cost = preço de compra; extras = soma das peças e gastos adicionados depois. */
-        public long id, cost, extras, buyTs, buyTx, saleValue = -1, saleTs, saleTx;
+        public long id, cost, extras, buyTs, buyTx, saleValue = -1, saleTs, saleTx, typeId;
         public String name;
 
         public boolean sold() { return saleValue >= 0; }
@@ -485,7 +512,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     private static final String ITEM_COLS = "id, name, cost, buy_ts, buy_tx, sale_value, sale_ts, sale_tx, "
-            + "(SELECT IFNULL(SUM(amount), 0) FROM item_costs WHERE item_id = items.id)";
+            + "(SELECT IFNULL(SUM(amount), 0) FROM item_costs WHERE item_id = items.id), type_id";
 
     private static Item readItem(Cursor c) {
         Item i = new Item();
@@ -495,6 +522,7 @@ public class Db extends SQLiteOpenHelper {
         i.saleTs = c.isNull(6) ? 0 : c.getLong(6);
         i.saleTx = c.isNull(7) ? 0 : c.getLong(7);
         i.extras = c.getLong(8);
+        i.typeId = c.isNull(9) ? 0 : c.getLong(9);
         return i;
     }
 
@@ -506,8 +534,65 @@ public class Db extends SQLiteOpenHelper {
         return out;
     }
 
-    public long addItem(String name, long cost, long buyTs, long buyTx) {
+    // ---------- Tipos de investimento ----------
+
+    public static class InvType {
+        public long id;
+        public String name, emoji;
+        public int color;
+    }
+
+    public List<InvType> invTypes() {
+        List<InvType> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT id, name, emoji, color FROM inv_types ORDER BY id", null)) {
+            while (c.moveToNext()) {
+                InvType t = new InvType();
+                t.id = c.getLong(0); t.name = c.getString(1); t.emoji = c.getString(2); t.color = c.getInt(3);
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    public InvType invType(long id) {
+        List<InvType> all = invTypes();
+        for (InvType t : all) if (t.id == id) return t;
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    public long addInvType(String name, String emoji) {
+        for (InvType t : invTypes()) if (t.name.equalsIgnoreCase(name.trim())) return t.id;
         ContentValues v = new ContentValues();
+        v.put("name", name.trim());
+        v.put("emoji", emoji);
+        v.put("color", TYPE_COLORS[invTypes().size() % TYPE_COLORS.length]);
+        return getWritableDatabase().insert("inv_types", null, v);
+    }
+
+    public void updateInvType(InvType t) {
+        ContentValues v = new ContentValues();
+        v.put("name", t.name);
+        v.put("emoji", t.emoji);
+        getWritableDatabase().update("inv_types", v, "id=?", new String[]{String.valueOf(t.id)});
+    }
+
+    /** Exclui o tipo; os itens dele vão para moveTo. Não exclui o último tipo. */
+    public boolean deleteInvType(long id, long moveTo) {
+        if (invTypes().size() <= 1 || id == moveTo) return false;
+        SQLiteDatabase db = getWritableDatabase();
+        db.execSQL("UPDATE items SET type_id=? WHERE type_id=?", new Object[]{moveTo, id});
+        db.delete("inv_types", "id=?", new String[]{String.valueOf(id)});
+        return true;
+    }
+
+    public long addItem(String name, long cost, long buyTs, long buyTx) {
+        List<InvType> types = invTypes();
+        return addItem(name, cost, buyTs, buyTx, types.isEmpty() ? 0 : types.get(0).id);
+    }
+
+    public long addItem(String name, long cost, long buyTs, long buyTx, long typeId) {
+        ContentValues v = new ContentValues();
+        if (typeId > 0) v.put("type_id", typeId);
         v.put("name", name);
         v.put("cost", cost);
         v.put("buy_ts", buyTs);
@@ -519,6 +604,7 @@ public class Db extends SQLiteOpenHelper {
         ContentValues v = new ContentValues();
         v.put("name", i.name);
         v.put("cost", i.cost);
+        if (i.typeId > 0) v.put("type_id", i.typeId);
         getWritableDatabase().update("items", v, "id=?", new String[]{String.valueOf(i.id)});
     }
 
@@ -571,9 +657,14 @@ public class Db extends SQLiteOpenHelper {
 
     /** Soma das peças e gastos lançados no período (entram como investimento do mês). */
     public long extrasBetween(long from, long to) {
-        try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT IFNULL(SUM(amount), 0) FROM item_costs WHERE ts>=? AND ts<?",
-                new String[]{String.valueOf(from), String.valueOf(to)})) {
+        return extrasBetween(from, to, 0);
+    }
+
+    /** typeId = 0: todos os tipos. */
+    public long extrasBetween(long from, long to, long typeId) {
+        String sql = "SELECT IFNULL(SUM(e.amount), 0) FROM item_costs e JOIN items i ON i.id = e.item_id WHERE e.ts>=? AND e.ts<?"
+                + (typeId > 0 ? " AND i.type_id=" + typeId : "");
+        try (Cursor c = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(from), String.valueOf(to)})) {
             return c.moveToFirst() ? c.getLong(0) : 0;
         }
     }
@@ -700,6 +791,8 @@ public class Db extends SQLiteOpenHelper {
         db.delete("unparsed", null, null);
         db.delete("items", null, null);
         db.delete("item_costs", null, null);
+        db.delete("inv_types", null, null);
+        ensureInvestmentTypes(db);
         db.execSQL("DROP TABLE IF EXISTS categories");
         createCategories(db);
         ensureCategorySchema(db);

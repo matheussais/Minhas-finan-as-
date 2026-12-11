@@ -28,7 +28,7 @@ public final class AskCategory {
     public static final String ASK_NEVER = "never";
 
     public static final String EXTRA_PICK_TX = "pick_tx";
-    /** Botão "Investimento": abre o app para escolher se é notebook novo ou peça de um do estoque. */
+    /** Botão "Investimento": abre o app para escolher o tipo e se é item novo ou peça de um do estoque. */
     public static final String EXTRA_PICK_INVEST = "pick_invest";
     static final String ACTION_CONFIRM = "com.financas.app.CONFIRM_CATEGORY";
     static final String ACTION_DISCARD = "com.financas.app.DISCARD_TX";
@@ -93,8 +93,8 @@ public final class AskCategory {
                     .setSmallIcon(R.drawable.ic_stat_tx)
                     .setColor(0xFF0F7A5A)
                     .setContentTitle("Recebeu " + what)
-                    .setContentText("Foi venda de notebook? Toque para escolher qual.")
-                    .setStyle(new Notification.BigTextStyle().bigText("Recebeu " + what + " (" + t.type + ").\nFoi venda de notebook? Toque para escolher qual."))
+                    .setContentText("Foi venda? Toque para escolher qual item.")
+                    .setStyle(new Notification.BigTextStyle().bigText("Recebeu " + what + " (" + t.type + ").\nFoi venda? Toque para escolher qual item."))
                     .setContentIntent(openPi)
                     .setAutoCancel(true)
                     .addAction(new Notification.Action.Builder(null, "💰 Foi venda", openPi).build())
@@ -120,7 +120,7 @@ public final class AskCategory {
                 .setContentIntent(openPi)
                 .setAutoCancel(true)
                 .addAction(new Notification.Action.Builder(null, "✓ " + cat.name, confirmPi).build())
-                .addAction(new Notification.Action.Builder(null, "💻 Investimento", invPi).build())
+                .addAction(new Notification.Action.Builder(null, "📈 Investimento", invPi).build())
                 .addAction(new Notification.Action.Builder(null, "🗑 Descartar", discardPi).build())
                 .build();
         post(nm, id, n);
