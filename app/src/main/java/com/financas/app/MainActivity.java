@@ -919,8 +919,16 @@ public class MainActivity extends Activity {
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         EditText name = input("O que é (ex.: " + exampleFor(type) + ")", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        EditText cost = moneyInput("Preço de compra (ex.: 1200,00)");
+        EditText cost = moneyInput(existing != null ? "Preço de compra (ex.: 1200,00)" : "Valor (ex.: 90,00)");
         long[] buyDate = {existing != null ? existing.buyTs : timestampForSelectedMonth()};
+        EditText qty = input("Quantidade", InputType.TYPE_CLASS_NUMBER);
+        qty.setText("1");
+        RadioGroup mode = new RadioGroup(this);
+        mode.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton each = new RadioButton(this); each.setText("Valor de cada"); each.setId(View.generateViewId());
+        RadioButton total = new RadioButton(this); total.setText("Valor total"); total.setId(View.generateViewId());
+        mode.addView(each); mode.addView(total); mode.check(each.getId());
+        TextView preview = text("", 13, PRIMARY, true);
         long[] saleDate = {existing != null && existing.sold() ? existing.saleTs : 0};
         if (existing != null) {
             name.setText(existing.name);
@@ -928,6 +936,21 @@ public class MainActivity extends Activity {
         }
         f.addView(name);
         f.addView(cost);
+        if (existing == null) {
+            f.addView(label("Quantas unidades?"));
+            f.addView(qty);
+            f.addView(mode);
+            f.addView(preview);
+            Runnable upd = () -> preview.setText(unitsPreview(cost, qty, mode.getCheckedRadioButtonId() == total.getId()));
+            android.text.TextWatcher w = new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
+                public void onTextChanged(CharSequence a, int b, int c, int d) {}
+                public void afterTextChanged(android.text.Editable e) { upd.run(); }
+            };
+            cost.addTextChangedListener(w);
+            qty.addTextChangedListener(w);
+            mode.setOnCheckedChangeListener((g, id) -> upd.run());
+        }
         f.addView(label("Data da compra"));
         f.addView(dateField(buyDate));
         if (saleDate[0] > 0) {
@@ -950,7 +973,11 @@ public class MainActivity extends Activity {
                 if (saleDate[0] > 0) existing.saleTs = saleDate[0];
                 db.updateItem(existing);
             } else {
-                db.addItem(n, c, buyDate[0], 0, typeId);
+                int q = parseQty(qty);
+                if (q < 1) { qty.setError("Mínimo 1"); return; }
+                long totalCost = mode.getCheckedRadioButtonId() == total.getId() ? c : c * q;
+                db.addItems(n, totalCost, q, buyDate[0], 0, typeId);
+                if (q > 1) toast(q + " unidades de " + n + " no estoque");
             }
             dlg.dismiss();
             render();
@@ -1196,7 +1223,7 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    /** Compra que vira um item novo no estoque do tipo escolhido. */
+    /** Compra que vira item(ns) novo(s) no estoque do tipo escolhido. Pergunta a quantidade e divide o valor. */
     private void nameInvestment(Db.Tx t, long typeId, Runnable after) {
         if (db.itemForTx(t.id) != null) { if (after != null) after.run(); return; }
         Db.InvType type = db.invType(typeId);
@@ -1204,14 +1231,31 @@ public class MainActivity extends Activity {
         EditText name = input("O que comprou (ex.: " + exampleFor(type) + ")", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         name.setText(def);
         name.selectAll();
+        EditText qty = input("Quantidade", InputType.TYPE_CLASS_NUMBER);
+        qty.setText("1");
+        TextView preview = text("1 × " + TextUtil.money(t.amount), 13, PRIMARY, true);
+        qty.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
+            public void onTextChanged(CharSequence a, int b, int c, int d) {}
+            public void afterTextChanged(android.text.Editable e) {
+                int q = parseQty(qty);
+                preview.setText(q < 1 ? "Mínimo 1 unidade" : q + " × " + TextUtil.money(t.amount / q) + " = " + TextUtil.money(t.amount));
+            }
+        });
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         f.addView(text("Compra de " + TextUtil.money(t.amount) + " vai para o estoque", 13, MUTED, false));
         f.addView(name);
+        f.addView(label("Quantas unidades vieram nessa compra?"));
+        f.addView(qty);
+        f.addView(preview);
+        f.addView(note("O valor é dividido igualmente: cada unidade vira um item no estoque, para vender separado."));
         new AlertDialog.Builder(this).setTitle((type != null ? type.emoji + " " + type.name : "Investimento") + ": item novo").setView(pad(f))
                 .setPositiveButton("Salvar", (d, w) -> {
                     String n = name.getText().toString().trim();
-                    db.addItem(n.isEmpty() ? def : n, t.amount, t.ts, t.id, typeId);
+                    int q = Math.max(1, parseQty(qty));
+                    db.addItems(n.isEmpty() ? def : n, t.amount, q, t.ts, t.id, typeId);
+                    if (q > 1) toast(q + " unidades de " + TextUtil.money(t.amount / q) + " no estoque");
                     render();
                     if (after != null) after.run();
                 })
@@ -1221,6 +1265,25 @@ public class MainActivity extends Activity {
                     if (after != null) after.run();
                 })
                 .show();
+    }
+
+    private static int parseQty(EditText e) {
+        try {
+            int q = Integer.parseInt(e.getText().toString().trim());
+            return Math.min(q, 500);
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
+    }
+
+    /** "3 × R$ 90,00 = R$ 270,00" */
+    private String unitsPreview(EditText cost, EditText qty, boolean isTotal) {
+        long c = TextUtil.parseMoney(cost.getText().toString());
+        int q = parseQty(qty);
+        if (c <= 0 || q < 1) return "";
+        long each = isTotal ? c / q : c;
+        long tot = isTotal ? c : c * q;
+        return q + " × " + TextUtil.money(each) + " = " + TextUtil.money(tot);
     }
 
     /**
@@ -1516,7 +1579,8 @@ public class MainActivity extends Activity {
             if (Categorizer.INVESTIMENTO.equals(t.category) || Categorizer.VENDA.equals(t.category)) {
                 Db.Item it = db.itemForTx(t.id);
                 Db.Extra ex = it == null ? db.extraForTx(t.id) : null;
-                if (it != null) sub = (t.income ? "Venda · " : "Estoque · ") + it.name + " · " + when;
+                int units = it != null && !t.income ? db.unitsForTx(t.id) : 1;
+                if (it != null) sub = (t.income ? "Venda · " : "Estoque · ") + (units > 1 ? units + "× " : "") + it.name + " · " + when;
                 else if (ex != null) {
                     Db.Item owner = db.getItem(ex.itemId);
                     sub = "Peça · " + ex.description + (owner != null ? " → " + owner.name : "") + " · " + when;

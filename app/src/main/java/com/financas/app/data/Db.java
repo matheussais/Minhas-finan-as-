@@ -435,8 +435,8 @@ public class Db extends SQLiteOpenHelper {
 
     public void deleteTx(long id) {
         SQLiteDatabase db = getWritableDatabase();
-        Item i = itemForTx(id);
-        if (i != null) {
+        // Uma compra pode ter virado várias unidades (ex.: 3 SSDs): trata todas.
+        for (Item i : queryItems("buy_tx=? OR sale_tx=?", new String[]{String.valueOf(id), String.valueOf(id)}, "id")) {
             if (i.saleTx == id) undoSale(i);
             else if (!i.sold()) db.delete("items", "id=?", new String[]{String.valueOf(i.id)});
             else {
@@ -588,6 +588,24 @@ public class Db extends SQLiteOpenHelper {
     public long addItem(String name, long cost, long buyTs, long buyTx) {
         List<InvType> types = invTypes();
         return addItem(name, cost, buyTs, buyTx, types.isEmpty() ? 0 : types.get(0).id);
+    }
+
+    /**
+     * Cadastra várias unidades iguais de uma vez, dividindo o valor total entre elas
+     * (os centavos que sobram vão para as primeiras). Retorna quantas criou.
+     */
+    public int addItems(String name, long totalCost, int qty, long buyTs, long buyTx, long typeId) {
+        if (qty < 1) qty = 1;
+        long base = totalCost / qty, rest = totalCost % qty;
+        for (int k = 0; k < qty; k++) addItem(name, base + (k < rest ? 1 : 0), buyTs, buyTx, typeId);
+        return qty;
+    }
+
+    /** Quantas unidades vieram de uma mesma compra. */
+    public int unitsForTx(long txId) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM items WHERE buy_tx=?", new String[]{String.valueOf(txId)})) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
     }
 
     public long addItem(String name, long cost, long buyTs, long buyTx, long typeId) {
