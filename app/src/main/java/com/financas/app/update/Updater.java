@@ -69,31 +69,63 @@ public final class Updater {
         }
     }
 
-    /** Consulta a última versão publicada. Rode fora da thread principal. Retorna null se não conseguir. */
+    /** Motivo da última falha ao consultar (null = deu certo). */
+    public static volatile String lastError;
+
+    /**
+     * Consulta a última versão publicada. Rode fora da thread principal. Retorna null se não conseguir
+     * (veja lastError). Usa o redirecionamento de github.com/.../releases/latest, que não tem o limite de
+     * 60 consultas por hora da API (estoura fácil na internet do celular).
+     */
     public static Release fetchLatest() {
+        lastError = null;
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
+            con = (HttpURLConnection) new URL("https://github.com/" + REPO + "/releases/latest").openConnection();
+            con.setInstanceFollowRedirects(false);
             con.setConnectTimeout(15000);
             con.setReadTimeout(15000);
-            con.setRequestProperty("Accept", "application/vnd.github+json");
-            if (con.getResponseCode() != 200) return null;
-            JSONObject o = new JSONObject(readAll(con.getInputStream()));
-            Release r = new Release();
-            String digits = o.optString("tag_name", "").replaceAll("\\D", "");
-            if (digits.isEmpty()) return null;
-            r.versionCode = Integer.parseInt(digits);
-            r.name = o.optString("name", o.optString("tag_name"));
-            r.notes = o.optString("body", "");
-            JSONArray assets = o.optJSONArray("assets");
-            if (assets == null) return null;
-            for (int i = 0; i < assets.length(); i++) {
-                JSONObject a = assets.getJSONObject(i);
-                if (a.optString("name").endsWith(".apk")) r.url = a.optString("browser_download_url");
+            con.setRequestProperty("User-Agent", "MinhasFinancas-Android");
+            int code = con.getResponseCode();
+            String location = con.getHeaderField("Location");
+            if (code < 300 || code >= 400 || location == null) {
+                lastError = "resposta inesperada do GitHub (" + code + ")";
+                return null;
             }
-            return r.url == null ? null : r;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("/tag/v(\\d+)").matcher(location);
+            if (!m.find()) {
+                lastError = "nenhuma versão publicada";
+                return null;
+            }
+            Release r = new Release();
+            r.versionCode = Integer.parseInt(m.group(1));
+            r.name = "Versão 1." + r.versionCode;
+            r.url = "https://github.com/" + REPO + "/releases/download/v" + r.versionCode + "/MinhasFinancas.apk";
+            r.notes = fetchNotes(r.versionCode);
+            return r;
         } catch (Exception e) {
+            lastError = "sem conexão com o GitHub";
             return null;
+        } finally {
+            if (con != null) con.disconnect();
+        }
+    }
+
+    /** Texto da versão (opcional: se a API falhar, fica vazio). */
+    private static String fetchNotes(int version) {
+        HttpURLConnection con = null;
+        try {
+            con = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/tags/v" + version).openConnection();
+            con.setConnectTimeout(8000);
+            con.setReadTimeout(8000);
+            con.setRequestProperty("Accept", "application/vnd.github+json");
+            con.setRequestProperty("User-Agent", "MinhasFinancas-Android");
+            if (con.getResponseCode() != 200) return "";
+            String body = new JSONObject(readAll(con.getInputStream())).optString("body", "");
+            int cut = body.indexOf("Co-Authored-By");
+            return (cut > 0 ? body.substring(0, cut) : body).trim();
+        } catch (Exception e) {
+            return "";
         } finally {
             if (con != null) con.disconnect();
         }
@@ -159,6 +191,7 @@ public final class Updater {
      */
     public static void downloadAndInstall(Context c, Release r, Progress progress) throws Exception {
         HttpURLConnection con = (HttpURLConnection) new URL(r.url).openConnection();
+        con.setRequestProperty("User-Agent", "MinhasFinancas-Android");
         con.setConnectTimeout(20000);
         con.setReadTimeout(30000);
         con.setInstanceFollowRedirects(true);

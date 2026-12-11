@@ -2159,7 +2159,11 @@ public class MainActivity extends Activity {
                 if (isFinishing()) return;
                 prefs.edit().putLong(PREF_LAST_CHECK, now).apply();
                 pendingUpdate = r;
-                if (manual && r == null) toast("Você já está na versão mais nova.");
+                if (manual && r == null) {
+                    String err = Updater.lastError;
+                    toast(err == null ? "Você já está na versão mais nova (" + Updater.currentVersionName(this) + ")."
+                            : "Não consegui verificar agora: " + err + ". Tente de novo em instantes.");
+                }
                 if (!classifying) render();
             });
         }).start();
@@ -2170,7 +2174,11 @@ public class MainActivity extends Activity {
             Updater.Release r = Updater.checkForUpdate(this);
             runOnUiThread(() -> {
                 if (isFinishing()) return;
-                if (r == null) { toast("Você já está na versão mais nova."); return; }
+                if (r == null) {
+                    String err = Updater.lastError;
+                    toast(err == null ? "Você já está na versão mais nova." : "Não consegui verificar agora: " + err + ".");
+                    return;
+                }
                 pendingUpdate = r;
                 render();
                 startUpdate(r);
