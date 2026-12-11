@@ -1052,6 +1052,8 @@ public class MainActivity extends Activity {
                 + "\n" + t.type + (t.source == null || t.source.isEmpty() ? "" : " · " + t.source), 14, MUTED, false);
         sub.setPadding(0, dp(4), 0, dp(10));
         box.addView(sub);
+        final AlertDialog[] self = new AlertDialog[1];
+        box.addView(fixAmountLink(() -> { self[0].dismiss(); changeAmount(t, () -> pickSaleFor(t, after)); }));
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         ScrollView sv = new ScrollView(this);
@@ -1061,6 +1063,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Depois", (d, w) -> { classifying = false; render(); })
                 .setOnCancelListener(d -> { classifying = false; render(); })
                 .create();
+        self[0] = dlg;
 
         TextView no = text("Não, é outra entrada", 16, TEXT, true);
         no.setPadding(dp(14), dp(14), dp(8), dp(14));
@@ -1633,15 +1636,52 @@ public class MainActivity extends Activity {
     }
 
     private void txOptions(Db.Tx t) {
-        String[] opts = {"Mudar categoria", "Mudar descrição", "Ver notificação original", "🗑  Excluir"};
+        String[] opts = {"Mudar categoria", "Mudar valor", "Mudar descrição", "Ver notificação original", "🗑  Excluir"};
         new AlertDialog.Builder(this)
                 .setTitle(t.title() + " · " + TextUtil.money(t.amount))
                 .setItems(opts, (d, which) -> {
                     if (which == 0) pickCategoryFor(t, null);
-                    else if (which == 1) renameTx(t);
-                    else if (which == 2) info("Notificação original", t.raw == null || t.raw.isEmpty() ? "(lançamento manual)" : t.raw);
+                    else if (which == 1) changeAmount(t, null);
+                    else if (which == 2) renameTx(t);
+                    else if (which == 3) info("Notificação original", t.raw == null || t.raw.isEmpty() ? "(lançamento manual)" : t.raw);
                     else confirmDelete(t);
                 }).show();
+    }
+
+    /** Corrigir o valor lido da notificação. after roda depois de salvar (ex.: reabrir a pergunta). */
+    private void changeAmount(Db.Tx t, Runnable after) {
+        EditText e = moneyInput("Valor certo (ex.: 120,00)");
+        e.setText(TextUtil.money(t.amount).replace("R$ ", ""));
+        e.selectAll();
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        f.addView(text("Lido na notificação: " + TextUtil.money(t.amount), 13, MUTED, false));
+        f.addView(e);
+        Db.Item linked = db.itemForTx(t.id);
+        if (linked != null || db.extraForTx(t.id) != null) {
+            f.addView(note("O investimento ligado a este lançamento também é corrigido."));
+        }
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Mudar valor").setView(pad(f))
+                .setPositiveButton("Salvar", null).setNegativeButton("Cancelar", (d, w) -> { if (after != null) after.run(); }).create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            long cents = TextUtil.parseMoney(e.getText().toString());
+            if (cents <= 0) { e.setError("Valor inválido"); return; }
+            db.setTxAmount(t.id, cents);
+            t.amount = cents;
+            dlg.dismiss();
+            toast("Valor corrigido para " + TextUtil.money(cents));
+            render();
+            if (after != null) after.run();
+        }));
+        dlg.show();
+    }
+
+    /** Link "valor errado?" usado nas perguntas de categoria e de venda. */
+    private View fixAmountLink(Runnable onClick) {
+        TextView t = text("✏️  Valor errado? Corrigir", 14, PRIMARY, true);
+        t.setPadding(0, 0, 0, dp(8));
+        t.setOnClickListener(v -> onClick.run());
+        return t;
     }
 
     private void renameTx(Db.Tx t) {
@@ -1712,6 +1752,7 @@ public class MainActivity extends Activity {
         }
         String subtitle = TextUtil.money(t.amount) + (t.merchant.isEmpty() ? "" : " · " + t.merchant)
                 + "\n" + t.type + (t.source == null || t.source.isEmpty() ? "" : " · " + t.source);
+        pickerFixAmount = () -> changeAmount(t, () -> pickCategoryFor(t, after));
         showCategoryPicker("Qual categoria?", subtitle, t.category, name -> {
             int n = db.changeCategory(t, name);
             AskCategory.cancel(this, t.id);
@@ -1753,7 +1794,12 @@ public class MainActivity extends Activity {
         showCategoryPicker(title, subtitle, suggested, onPick, onLater, null);
     }
 
+    /** Ação de "Valor errado?" para o próximo seletor de categoria aberto para um lançamento. */
+    private Runnable pickerFixAmount;
+
     private void showCategoryPicker(String title, String subtitle, String suggested, OnPick onPick, Runnable onLater, Runnable onDiscard) {
+        Runnable fix = onDiscard != null ? pickerFixAmount : null;
+        pickerFixAmount = null;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(20), dp(20), dp(8));
@@ -1763,6 +1809,8 @@ public class MainActivity extends Activity {
             s.setPadding(0, dp(4), 0, dp(8));
             box.addView(s);
         }
+        final AlertDialog[] self = new AlertDialog[1];
+        if (fix != null) box.addView(fixAmountLink(() -> { if (self[0] != null) self[0].dismiss(); fix.run(); }));
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         ScrollView sv = new ScrollView(this);
@@ -1773,6 +1821,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton(onLater != null ? "Depois" : "Cancelar", (d, w) -> { if (onLater != null) onLater.run(); })
                 .setOnCancelListener(d -> { if (onLater != null) onLater.run(); })
                 .create();
+        self[0] = dlg;
 
         List<Db.Category> cats = new ArrayList<>(db.categories());
         // Sugestão primeiro

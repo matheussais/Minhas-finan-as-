@@ -479,6 +479,34 @@ public class Db extends SQLiteOpenHelper {
         return db.update("tx", v, "mkey=? AND income=0", new String[]{mkey});
     }
 
+    /**
+     * Corrige o valor de um lançamento (quando o lido da notificação não é o real).
+     * Acompanha o que estiver ligado: unidades compradas (redivide o valor), venda ou peça.
+     */
+    public void setTxAmount(long id, long amount) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("amount", amount);
+        db.update("tx", v, "id=?", new String[]{String.valueOf(id)});
+        String[] arg = {String.valueOf(id)};
+        List<Item> bought = queryItems("buy_tx=?", arg, "id");
+        if (!bought.isEmpty()) {
+            int n = bought.size();
+            long base = amount / n, rest = amount % n;
+            for (int k = 0; k < n; k++) {
+                ContentValues c = new ContentValues();
+                c.put("cost", base + (k < rest ? 1 : 0));
+                db.update("items", c, "id=?", new String[]{String.valueOf(bought.get(k).id)});
+            }
+        }
+        ContentValues s = new ContentValues();
+        s.put("sale_value", amount);
+        db.update("items", s, "sale_tx=?", arg);
+        ContentValues e = new ContentValues();
+        e.put("amount", amount);
+        db.update("item_costs", e, "tx=?", arg);
+    }
+
     public void renameTx(long id, String merchant) {
         ContentValues v = new ContentValues();
         v.put("merchant", merchant);
