@@ -605,6 +605,8 @@ public class Db extends SQLiteOpenHelper {
         v.put("name", i.name);
         v.put("cost", i.cost);
         if (i.typeId > 0) v.put("type_id", i.typeId);
+        if (i.buyTs > 0) v.put("buy_ts", i.buyTs);
+        if (i.sold() && i.saleTs > 0) v.put("sale_ts", i.saleTs);
         getWritableDatabase().update("items", v, "id=?", new String[]{String.valueOf(i.id)});
     }
 

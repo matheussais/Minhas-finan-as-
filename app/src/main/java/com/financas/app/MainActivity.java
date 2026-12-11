@@ -354,13 +354,14 @@ public class MainActivity extends Activity {
         bal.setPadding(0, dp(2), 0, dp(16));
         hero.addView(bal);
         LinearLayout stats = new LinearLayout(this);
-        stats.addView(heroStat("Entradas", income, "↑"), new LinearLayout.LayoutParams(0, -2, 1));
+        stats.addView(heroStat("Entradas", income + inv.sold, "↑",
+                inv.sold > 0 ? "vendas " + TextUtil.money(inv.sold) : null), new LinearLayout.LayoutParams(0, -2, 1));
         stats.addView(heroStat("Variáveis", variable, "↓"), new LinearLayout.LayoutParams(0, -2, 1));
         hero.addView(stats);
         LinearLayout stats2 = new LinearLayout(this);
         stats2.setPadding(0, dp(10), 0, 0);
         stats2.addView(heroStat("Fixos", fixedTotal, "↻"), new LinearLayout.LayoutParams(0, -2, 1));
-        stats2.addView(heroStat("Lucro notebooks", inv.profit, "💻"), new LinearLayout.LayoutParams(0, -2, 1));
+        stats2.addView(heroStat("Lucro investimentos", inv.profit, "📈"), new LinearLayout.LayoutParams(0, -2, 1));
         hero.addView(stats2);
         content.addView(hero, cardParams());
 
@@ -431,6 +432,12 @@ public class MainActivity extends Activity {
             for (Db.Fixed f : fixed) fx.addView(fixedRow(f));
         }
         content.addView(fx);
+    }
+
+    private View heroStat(String label, long value, String arrow, String sub) {
+        LinearLayout l = (LinearLayout) heroStat(label, value, arrow);
+        if (sub != null) l.addView(text(sub, 11, 0xBFFFFFFF, false));
+        return l;
     }
 
     private View heroStat(String label, long value, String arrow) {
@@ -906,19 +913,28 @@ public class MainActivity extends Activity {
         pickInvType("Cadastrar compra", id -> itemDialog(null, id), null);
     }
 
-    /** Cadastrar (ou editar) um item comprado. */
+    /** Cadastrar (ou editar) um item comprado, com a data da compra (e da venda, se vendido). */
     private void itemDialog(Db.Item existing, long typeId) {
         Db.InvType type = db.invType(typeId);
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         EditText name = input("O que é (ex.: " + exampleFor(type) + ")", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         EditText cost = moneyInput("Preço de compra (ex.: 1200,00)");
+        long[] buyDate = {existing != null ? existing.buyTs : timestampForSelectedMonth()};
+        long[] saleDate = {existing != null && existing.sold() ? existing.saleTs : 0};
         if (existing != null) {
             name.setText(existing.name);
             cost.setText(TextUtil.money(existing.cost).replace("R$ ", ""));
         }
         f.addView(name);
         f.addView(cost);
+        f.addView(label("Data da compra"));
+        f.addView(dateField(buyDate));
+        if (saleDate[0] > 0) {
+            f.addView(label("Data da venda"));
+            f.addView(dateField(saleDate));
+        }
+        f.addView(note("A data decide em qual mês a compra entra no Resumo."));
         String title = existing != null ? "Editar" : (type != null ? type.emoji + " " + type.name + ": compra" : "Compra");
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle(title)
                 .setView(pad(f)).setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
@@ -930,14 +946,36 @@ public class MainActivity extends Activity {
             if (existing != null) {
                 existing.name = n;
                 existing.cost = c;
+                existing.buyTs = buyDate[0];
+                if (saleDate[0] > 0) existing.saleTs = saleDate[0];
                 db.updateItem(existing);
             } else {
-                db.addItem(n, c, timestampForSelectedMonth(), 0, typeId);
+                db.addItem(n, c, buyDate[0], 0, typeId);
             }
             dlg.dismiss();
             render();
         }));
         dlg.show();
+    }
+
+    /** Campo de data que abre o calendário. holder[0] guarda o horário em milissegundos. */
+    private TextView dateField(long[] holder) {
+        SimpleDateFormat fmt = new SimpleDateFormat("dd/MM/yyyy", BR);
+        TextView t = text("📅  " + fmt.format(new Date(holder[0])) + "   ▾", 16, TEXT, false);
+        t.setBackground(round(LINE, 12));
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
+        t.setOnClickListener(v -> {
+            Calendar c = Calendar.getInstance();
+            c.setTimeInMillis(holder[0]);
+            new android.app.DatePickerDialog(this, (dp, y, m, d) -> {
+                Calendar n = Calendar.getInstance();
+                n.setTimeInMillis(holder[0]);
+                n.set(y, m, d, 12, 0, 0);
+                holder[0] = n.getTimeInMillis();
+                t.setText("📅  " + fmt.format(new Date(holder[0])) + "   ▾");
+            }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show();
+        });
+        return t;
     }
 
     private static String exampleFor(Db.InvType t) {
@@ -956,16 +994,19 @@ public class MainActivity extends Activity {
         if (presetValue > 0) value.setText(TextUtil.money(presetValue).replace("R$ ", ""));
         TextView hint = text("Custo total: " + TextUtil.money(i.totalCost())
                 + (i.extras > 0 ? " (compra " + TextUtil.money(i.cost) + " + peças " + TextUtil.money(i.extras) + ")" : ""), 13, MUTED, false);
+        long[] when = {saleTx > 0 ? db.getTx(saleTx).ts : timestampForSelectedMonth()};
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         f.addView(hint);
         f.addView(value);
+        f.addView(label("Data da venda"));
+        f.addView(dateField(when));
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Venda: " + i.name).setView(pad(f))
                 .setPositiveButton("Registrar", null).setNegativeButton("Cancelar", null).create();
         dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             long val = TextUtil.parseMoney(value.getText().toString());
             if (val <= 0) { value.setError("Valor inválido"); return; }
-            db.sellItem(i.id, val, saleTx > 0 ? db.getTx(saleTx).ts : timestampForSelectedMonth(), saleTx);
+            db.sellItem(i.id, val, when[0], saleTx);
             dlg.dismiss();
             long p = val - i.totalCost();
             toast((p >= 0 ? "Lucro de " : "Prejuízo de ") + TextUtil.money(Math.abs(p)) + " 💰");
@@ -1057,9 +1098,12 @@ public class MainActivity extends Activity {
         f.setOrientation(LinearLayout.VERTICAL);
         EditText name = input("O que vendeu (ex.: " + exampleFor(type) + ")", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         EditText cost = moneyInput("Quanto tinha pago");
+        long[] bought = {t.ts};
         f.addView(text("Venda de " + TextUtil.money(t.amount), 13, MUTED, false));
         f.addView(name);
         f.addView(cost);
+        f.addView(label("Quando comprou"));
+        f.addView(dateField(bought));
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle((type != null ? type.emoji + " " + type.name : "Item") + " vendido")
                 .setView(pad(f)).setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null).create();
         dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -1067,7 +1111,7 @@ public class MainActivity extends Activity {
             long c = TextUtil.parseMoney(cost.getText().toString());
             if (n.isEmpty()) { name.setError("Informe o que vendeu"); return; }
             if (c < 0) { cost.setError("Valor inválido"); return; }
-            long id = db.addItem(n, c, t.ts, 0, typeId);
+            long id = db.addItem(n, c, bought[0], 0, typeId);
             db.sellItem(id, t.amount, t.ts, t.id);
             AskCategory.cancel(this, t.id);
             dlg.dismiss();
